@@ -3,7 +3,9 @@
 import { ClaimPromptModal } from '@/components/claim-prompt-modal';
 import { StreakCard } from '@/components/streak-card';
 import { useAuthedApi } from '@/lib/use-authed-api';
+import { useAuth } from '@clerk/nextjs';
 import { ApiError, type MeResponse } from '@stockwars/api-client';
+import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 
 type LoadState =
@@ -11,37 +13,64 @@ type LoadState =
   | { kind: 'ready'; me: MeResponse['user'] }
   | { kind: 'error'; message: string };
 
+const PROVISION_RETRIES = 6;
+const PROVISION_BACKOFF_MS = 500;
+
 export function AppShell() {
+  // Wait for Clerk's auth context to load and a session to be present before
+  // touching the API — otherwise getToken() returns null and the request
+  // hits the auth middleware unauthenticated.
+  const { isLoaded, isSignedIn } = useAuth();
+  const router = useRouter();
   const api = useAuthedApi();
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
   const [showPrompt, setShowPrompt] = useState(false);
 
   useEffect(() => {
+    if (!isLoaded) return;
+    if (!isSignedIn) {
+      router.replace('/');
+      return;
+    }
+
     let cancelled = false;
     async function load() {
-      try {
-        // sessionStart first → returns the prompt decision and stamps lastSessionAt.
-        const session = await api.sessionStart();
-        if (cancelled) return;
-        const me = await api.me();
-        if (cancelled) return;
-        setState({ kind: 'ready', me: me.user });
-        if (session.shouldShowClaimPrompt) setShowPrompt(true);
-      } catch (err) {
-        if (cancelled) return;
-        const message =
-          err instanceof ApiError && err.status === 401
-            ? 'You need to sign in to view this page.'
-            : 'Could not load your account.';
-        setState({ kind: 'error', message });
-        console.error(err);
+      // The user.created webhook may not have landed yet — retry a few times
+      // on `user_not_provisioned` so a slow tunnel doesn't show a hard error.
+      for (let attempt = 0; attempt < PROVISION_RETRIES; attempt++) {
+        try {
+          const session = await api.sessionStart();
+          if (cancelled) return;
+          const me = await api.me();
+          if (cancelled) return;
+          setState({ kind: 'ready', me: me.user });
+          if (session.shouldShowClaimPrompt) setShowPrompt(true);
+          return;
+        } catch (err) {
+          if (cancelled) return;
+          const isProvisioning =
+            err instanceof ApiError &&
+            err.status === 401 &&
+            (err.body as { error?: string } | null)?.error === 'user_not_provisioned';
+          if (isProvisioning && attempt < PROVISION_RETRIES - 1) {
+            await new Promise((r) => setTimeout(r, PROVISION_BACKOFF_MS));
+            continue;
+          }
+          const message =
+            err instanceof ApiError && err.status === 401
+              ? 'You need to sign in to view this page.'
+              : 'Could not load your account.';
+          setState({ kind: 'error', message });
+          console.error(err);
+          return;
+        }
       }
     }
     load();
     return () => {
       cancelled = true;
     };
-  }, [api]);
+  }, [api, isLoaded, isSignedIn, router]);
 
   if (state.kind === 'loading') {
     return <div className="container py-16 text-brand-textSecondary">Loading your portfolio…</div>;
