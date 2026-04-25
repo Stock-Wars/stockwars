@@ -1,3 +1,6 @@
+// Side-effect import: backfill process.env from the monorepo root .env BEFORE
+// Zod reads it below. Must be the first import.
+import './lib/load-root-env.js';
 import { z } from 'zod';
 
 const EnvSchema = z.object({
