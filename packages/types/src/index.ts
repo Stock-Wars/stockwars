@@ -49,8 +49,40 @@ export const UserSchema = z.object({
   streakDays: z.number().int(),
   createdAt: z.date(),
   accountClaimedAt: z.date().nullable(),
+  firstSessionAt: z.date().nullable(),
+  lastSessionAt: z.date().nullable(),
+  claimPromptDismissedCount: z.number().int(),
+  claimPromptLastShownAt: z.date().nullable(),
+  cosmeticUnlockedAt: z.date().nullable(),
+  engagementMilestones: z.record(z.string(), z.string()),
 });
 export type User = z.infer<typeof UserSchema>;
+
+export const EngagementKindSchema = z.enum([
+  'first_daily_claim',
+  'first_trade',
+  'first_stock_created',
+  'first_leaderboard_appearance',
+]);
+export type EngagementKind = z.infer<typeof EngagementKindSchema>;
+
+// Sanitized "me" payload returned by /api/me — strips clerkId and other internal fields.
+export const MeUserSchema = z.object({
+  id: z.string(),
+  username: z.string(),
+  email: z.string().email().nullable(),
+  cashBalance: BigIntCents,
+  isAdmin: z.boolean(),
+  hasPurchasedStarterPack: z.boolean(),
+  referralCode: z.string(),
+  referralCount: z.number().int(),
+  lastDailyClaimAt: z.date().nullable(),
+  streakDays: z.number().int(),
+  createdAt: z.date(),
+  accountClaimedAt: z.date().nullable(),
+  cosmeticUnlockedAt: z.date().nullable(),
+});
+export type MeUser = z.infer<typeof MeUserSchema>;
 
 export const StockSchema = z.object({
   id: z.string(),

@@ -1,5 +1,11 @@
+import { SignInButton } from '@/components/sign-in-button';
+import { StartTradingButton } from '@/components/start-trading-button';
 import { Button } from '@/components/ui/button';
-import { ArrowUpRight, TrendingDown, TrendingUp } from 'lucide-react';
+import { TrendingDown, TrendingUp } from 'lucide-react';
+
+// Renders client components that depend on Clerk env at runtime; skip
+// prerender so the build doesn't crash when keys are absent.
+export const dynamic = 'force-dynamic';
 
 const TICKER_ITEMS = [
   { ticker: 'GIGACHAD', priceCents: 4_280, changePct: 12.4 },
@@ -61,9 +67,7 @@ export default function HomePage() {
             <span>Leaderboard</span>
             <span>How it works</span>
           </nav>
-          <Button variant="ghost" size="sm">
-            Sign in
-          </Button>
+          <SignInButton />
         </div>
       </header>
 
@@ -84,10 +88,7 @@ export default function HomePage() {
               leaderboard. No real money, no IRS forms, no boomers.
             </p>
             <div className="mt-10 flex flex-wrap items-center gap-3">
-              <Button size="lg" className="font-display text-base">
-                Start Trading — No Signup
-                <ArrowUpRight className="ml-1 h-5 w-5" />
-              </Button>
+              <StartTradingButton />
               <Button size="lg" variant="outline" className="font-display text-base">
                 See the leaderboard
               </Button>

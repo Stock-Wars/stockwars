@@ -56,6 +56,12 @@ model User {
   streakDays               Int       @default(0)
   createdAt                DateTime  @default(now())
   accountClaimedAt         DateTime?
+  firstSessionAt              DateTime?
+  lastSessionAt               DateTime?
+  claimPromptDismissedCount   Int       @default(0)
+  claimPromptLastShownAt      DateTime?
+  cosmeticUnlockedAt          DateTime?
+  engagementMilestones        Json      @default("{}")
 
   stocksCreated  Stock[]         @relation("StockCreator")
   holdings       Holding[]
