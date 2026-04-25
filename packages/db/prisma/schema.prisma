@@ -1,0 +1,175 @@
+// Stock Wars database schema.
+// All monetary values are BigInt in cents — never floats.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum StockStatus {
+  ACTIVE
+  UNDER_REVIEW
+  REMOVED
+  FROZEN
+  LISTED
+}
+
+enum TradeType {
+  BUY
+  SELL
+}
+
+enum TransactionReason {
+  STRIPE_PURCHASE
+  SIGNUP_BONUS
+  DAILY_BONUS
+  REFERRAL_BONUS
+  TRADE_BUY
+  TRADE_SELL
+  STOCK_CREATION_FEE
+  PLATFORM_FEE
+  GIFT_SENT
+  GIFT_RECEIVED
+  REFUND
+  ADMIN_ADJUSTMENT
+}
+
+model User {
+  id                       String    @id @default(cuid())
+  clerkId                  String?   @unique
+  username                 String    @unique
+  email                    String?   @unique
+  cashBalance              BigInt    @default(1000000)
+  isAdmin                  Boolean   @default(false)
+  isBanned                 Boolean   @default(false)
+  banReason                String?
+  strikes                  Int       @default(0)
+  hasPurchasedStarterPack  Boolean   @default(false)
+  referralCode             String    @unique
+  referredByUserId         String?
+  referralCount            Int       @default(0)
+  lastDailyClaimAt         DateTime?
+  streakDays               Int       @default(0)
+  createdAt                DateTime  @default(now())
+  accountClaimedAt         DateTime?
+
+  stocksCreated  Stock[]         @relation("StockCreator")
+  holdings       Holding[]
+  trades         Trade[]
+  transactions   Transaction[]
+  reportsFiled   ModerationReport[]
+
+  @@index([referredByUserId])
+}
+
+model Stock {
+  id               String      @id @default(cuid())
+  ticker           String      @unique
+  displayName      String
+  description      String?     @db.Text
+  creatorId        String
+  cashIn           BigInt      @default(0)
+  sharesOut        BigInt      @default(0)
+  allTimeHighCents BigInt      @default(0)
+  volume24hCents   BigInt      @default(0)
+  holderCount      Int         @default(0)
+  status           StockStatus @default(ACTIVE)
+  moderationFlag   String?
+  createdAt        DateTime    @default(now())
+  lastTradedAt     DateTime    @default(now())
+  listedAt         DateTime?
+
+  creator       User           @relation("StockCreator", fields: [creatorId], references: [id])
+  holdings      Holding[]
+  trades        Trade[]
+  priceHistory  PriceHistory[]
+
+  @@index([cashIn(sort: Desc)])
+  @@index([volume24hCents(sort: Desc)])
+  @@index([createdAt(sort: Desc)])
+  @@index([status])
+  @@index([creatorId])
+}
+
+model Holding {
+  id                String   @id @default(cuid())
+  userId            String
+  stockId           String
+  shares            BigInt
+  avgBuyPriceCents  BigInt
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  user  User  @relation(fields: [userId], references: [id])
+  stock Stock @relation(fields: [stockId], references: [id])
+
+  @@unique([userId, stockId])
+  @@index([userId])
+  @@index([stockId])
+}
+
+model Trade {
+  id                  String    @id @default(cuid())
+  userId              String
+  stockId             String
+  type                TradeType
+  shares              BigInt
+  pricePerShareCents  BigInt
+  totalCents          BigInt
+  feeCents            BigInt    @default(0)
+  createdAt           DateTime  @default(now())
+
+  user  User  @relation(fields: [userId], references: [id])
+  stock Stock @relation(fields: [stockId], references: [id])
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([stockId, createdAt(sort: Desc)])
+}
+
+model PriceHistory {
+  id         String   @id @default(cuid())
+  stockId    String
+  priceCents BigInt
+  timestamp  DateTime @default(now())
+
+  stock Stock @relation(fields: [stockId], references: [id])
+
+  @@index([stockId, timestamp(sort: Desc)])
+}
+
+model Transaction {
+  id                  String            @id @default(cuid())
+  userId              String
+  amountCents         BigInt
+  balanceBeforeCents  BigInt
+  balanceAfterCents   BigInt
+  reason              TransactionReason
+  externalRef         String?           @unique
+  metadata            Json?
+  createdAt           DateTime          @default(now())
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId, createdAt(sort: Desc)])
+}
+
+model ModerationReport {
+  id          String    @id @default(cuid())
+  reporterId  String
+  targetType  String
+  targetId    String
+  reason      String
+  status      String    @default("pending")
+  resolution  String?
+  createdAt   DateTime  @default(now())
+  resolvedAt  DateTime?
+
+  reporter User @relation(fields: [reporterId], references: [id])
+
+  @@index([status, createdAt])
+  @@index([targetType, targetId])
+}

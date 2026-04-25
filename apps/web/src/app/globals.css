@@ -1,0 +1,58 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    /* Stock Wars is dark by default — these match brand tokens (lime + midnight). */
+    --background: 225 33% 7%; /* #0A0E1A */
+    --foreground: 230 100% 97%; /* #F2F4FF */
+
+    --card: 226 36% 12%; /* #131829 */
+    --card-foreground: 230 100% 97%;
+
+    --popover: 226 32% 17%; /* #1C2238 */
+    --popover-foreground: 230 100% 97%;
+
+    --primary: 73 100% 50%; /* #C4FF00 lime */
+    --primary-foreground: 225 33% 7%;
+
+    --secondary: 226 36% 12%;
+    --secondary-foreground: 230 100% 97%;
+
+    --muted: 226 32% 17%;
+    --muted-foreground: 226 22% 62%; /* #8B92B0 */
+
+    --accent: 226 32% 17%;
+    --accent-foreground: 230 100% 97%;
+
+    --destructive: 0 91% 71%; /* #F87171 */
+    --destructive-foreground: 230 100% 97%;
+
+    --border: 226 27% 21%; /* #252B42 */
+    --input: 226 27% 21%;
+    --ring: 73 100% 50%;
+
+    --radius: 12px;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  html {
+    color-scheme: dark;
+  }
+  body {
+    @apply bg-background text-foreground font-body antialiased;
+  }
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    @apply font-display;
+  }
+}

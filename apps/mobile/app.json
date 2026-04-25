@@ -1,0 +1,20 @@
+{
+  "expo": {
+    "name": "Stock Wars",
+    "slug": "stockwars",
+    "version": "0.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "app.stockwars.mobile"
+    },
+    "android": {
+      "package": "app.stockwars.mobile"
+    },
+    "web": {
+      "bundler": "metro"
+    }
+  }
+}

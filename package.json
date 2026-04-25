@@ -1,0 +1,33 @@
+{
+  "name": "stockwars",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Stock Wars — trade stocks of anything",
+  "packageManager": "pnpm@9.15.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "format": "biome format --write .",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "db:migrate": "pnpm --filter @stockwars/db migrate",
+    "db:generate": "pnpm --filter @stockwars/db generate",
+    "db:studio": "pnpm --filter @stockwars/db studio",
+    "prepare": "husky"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "1.9.4",
+    "husky": "9.1.7",
+    "lint-staged": "15.2.10",
+    "turbo": "2.3.3",
+    "typescript": "5.6.3"
+  },
+  "lint-staged": {
+    "*.{js,jsx,ts,tsx,json,md}": ["biome check --write --no-errors-on-unmatched"]
+  }
+}
