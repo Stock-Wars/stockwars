@@ -16,7 +16,8 @@
     },
     "test": {
       "dependsOn": ["^build"],
-      "outputs": []
+      "outputs": [],
+      "env": ["DATABASE_URL", "NODE_ENV"]
     },
     "lint": {
       "outputs": []
