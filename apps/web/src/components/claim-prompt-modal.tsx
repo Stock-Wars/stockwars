@@ -3,7 +3,7 @@
 import { Button } from '@/components/ui/button';
 import { useAuthedApi } from '@/lib/use-authed-api';
 import { SignInButton } from '@clerk/nextjs';
-import { formatCash } from '@stockwars/api-client';
+import { formatDollars } from '@stockwars/api-client';
 import { X } from 'lucide-react';
 import { useState } from 'react';
 
@@ -50,7 +50,9 @@ export function ClaimPromptModal({ open, onClose, balanceCents, username }: Clai
         </p>
         <div className="mb-6 rounded-xl border border-border bg-brand-surface p-4 font-mono text-sm">
           <div className="text-brand-textSecondary">Your balance</div>
-          <div className="mt-1 text-2xl text-brand-lime">{formatCash(balanceCents)}</div>
+          <div className="mt-1 font-mono text-2xl text-brand-lime">
+            {formatDollars(balanceCents)}
+          </div>
         </div>
         <p className="mb-6 font-body text-xs text-brand-textSecondary">
           Guest accounts are deleted after 90 days of inactivity.

@@ -2,7 +2,7 @@
 
 import { Button } from '@/components/ui/button';
 import { useAuthedApi } from '@/lib/use-authed-api';
-import { ApiError, formatCash } from '@stockwars/api-client';
+import { ApiError, formatDollars } from '@stockwars/api-client';
 import { useState } from 'react';
 
 type StreakCardProps = {
@@ -57,8 +57,8 @@ export function StreakCard({
       <div className="mb-1 font-mono text-xs uppercase tracking-wider text-brand-textSecondary">
         Balance
       </div>
-      <div className="mb-6 font-display text-4xl font-bold text-brand-lime">
-        {formatCash(balance)}
+      <div className="mb-6 font-mono text-4xl font-bold text-brand-lime">
+        {formatDollars(balance)}
       </div>
       <div className="mb-2 flex items-center gap-2 font-mono text-xs uppercase tracking-wider text-brand-textSecondary">
         <span>Daily streak</span>

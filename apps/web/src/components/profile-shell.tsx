@@ -3,7 +3,7 @@
 import { Button } from '@/components/ui/button';
 import { useAuthedApi } from '@/lib/use-authed-api';
 import { SignOutButton } from '@clerk/nextjs';
-import { ApiError, type MeResponse, formatCash } from '@stockwars/api-client';
+import { ApiError, type MeResponse, formatDollars } from '@stockwars/api-client';
 import { Copy, ExternalLink, Settings as SettingsIcon } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
@@ -56,8 +56,8 @@ export function ProfileShell() {
           <div className="mb-1 font-mono text-xs uppercase tracking-wider text-brand-textSecondary">
             Balance
           </div>
-          <div className="mb-4 font-display text-4xl font-bold text-brand-lime">
-            {formatCash(me.cashBalance)}
+          <div className="mb-4 font-mono text-4xl font-bold text-brand-lime">
+            {formatDollars(me.cashBalance)}
           </div>
           <div className="mb-1 font-mono text-xs uppercase tracking-wider text-brand-textSecondary">
             Streak

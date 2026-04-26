@@ -124,13 +124,30 @@ export class ApiClient {
   }
 }
 
-export function formatCash(cents: string | bigint, opts: { withSymbol?: boolean } = {}): string {
+/**
+ * Format a BigInt cents value as a US dollar amount: `$10,000.00`,
+ * `-$1,234.50`, `$0.05`. Use across web + mobile so display stays consistent.
+ *
+ * `compact: true` switches to short form for large values: `$1.2M`, `$4.5K`,
+ * `$2.3B`. Suitable for tickers, leaderboard rows, and other tight surfaces.
+ */
+export function formatDollars(cents: string | bigint, opts: { compact?: boolean } = {}): string {
   const big = typeof cents === 'bigint' ? cents : BigInt(cents);
-  const whole = big / 100n;
-  const cents2 = (big < 0n ? -big : big) % 100n;
-  const sign = big < 0n ? '-' : '';
-  const formatted = `${sign}${whole.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${cents2
-    .toString()
-    .padStart(2, '0')}`;
-  return opts.withSymbol === false ? formatted : `${formatted} cash`;
+  const negative = big < 0n;
+  const abs = negative ? -big : big;
+  const sign = negative ? '-' : '';
+
+  if (opts.compact) {
+    // Drop cents entirely in compact mode. Threshold: only abbreviate at $10k+.
+    const wholeNum = Number(abs / 100n);
+    if (wholeNum >= 1_000_000_000) return `${sign}$${(wholeNum / 1_000_000_000).toFixed(1)}B`;
+    if (wholeNum >= 1_000_000) return `${sign}$${(wholeNum / 1_000_000).toFixed(1)}M`;
+    if (wholeNum >= 10_000) return `${sign}$${(wholeNum / 1_000).toFixed(1)}K`;
+    // Below $10k, fall through to the full form so we keep precision.
+  }
+
+  const whole = abs / 100n;
+  const fract = abs % 100n;
+  const wholeStr = whole.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `${sign}$${wholeStr}.${fract.toString().padStart(2, '0')}`;
 }

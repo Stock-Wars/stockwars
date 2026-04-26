@@ -94,7 +94,7 @@ export default function HomePage() {
               </Button>
             </div>
             <p className="mt-4 font-mono text-xs text-brand-textSecondary">
-              Get 10,000 cash to start. No card required.
+              Get $10,000 to start. No card required.
             </p>
           </div>
         </div>

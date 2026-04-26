@@ -2,7 +2,7 @@
 
 import { Button } from '@/components/ui/button';
 import { api } from '@/lib/api';
-import { useSignIn } from '@clerk/nextjs';
+import { useAuth, useSignIn } from '@clerk/nextjs';
 import { ArrowUpRight } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
@@ -16,15 +16,27 @@ function readReferrerCookie(): string | undefined {
 }
 
 export function StartTradingButton() {
-  const { signIn, setActive, isLoaded } = useSignIn();
+  const { isLoaded: authLoaded, isSignedIn } = useAuth();
+  const { signIn, setActive, isLoaded: signInLoaded } = useSignIn();
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const ready = authLoaded && signInLoaded;
+
   async function handleClick() {
-    if (!isLoaded || !signIn || !setActive) return;
-    setBusy(true);
+    if (!ready) return;
     setError(null);
+
+    // If a Clerk session already exists (returning user, second tab, etc.),
+    // skip the guest signup flow entirely — just send them to the app.
+    if (isSignedIn) {
+      router.push('/app');
+      return;
+    }
+
+    if (!signIn || !setActive) return;
+    setBusy(true);
     try {
       const referredByCode = readReferrerCookie();
       const { ticket } = await api.createGuest(referredByCode ? { referredByCode } : {});
@@ -41,15 +53,23 @@ export function StartTradingButton() {
     }
   }
 
+  const label = !ready
+    ? 'Loading…'
+    : busy
+      ? 'Spinning up your portfolio…'
+      : isSignedIn
+        ? 'Open your portfolio'
+        : 'Start Trading — No Signup';
+
   return (
     <div className="flex flex-col gap-2">
       <Button
         size="lg"
         className="font-display text-base"
         onClick={handleClick}
-        disabled={!isLoaded || busy}
+        disabled={!ready || busy}
       >
-        {busy ? 'Spinning up your portfolio…' : 'Start Trading — No Signup'}
+        {label}
         <ArrowUpRight className="ml-1 h-5 w-5" />
       </Button>
       {error ? <p className="text-xs text-brand-down">{error}</p> : null}

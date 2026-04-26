@@ -5,7 +5,30 @@ Stock Wars is a social game where users create stocks of anything (memes, friend
 
 Domain: stockwars.app
 Email: support@stockwars.app
-Fake currency: Use $ to simulate real money
+
+## Currency: virtual dollars
+
+Stock Wars uses a virtual currency displayed as US dollar amounts. This is **fake money** — there is no cash-out, no conversion to real currency, no securities exchange behavior. The dollar notation is purely a parody/skin over a play-money system. Real money is only involved when users buy currency packs or VIP subscriptions via Stripe.
+
+**UI display rules:**
+- Always show with `$` prefix and standard US formatting: `$10,000.00`, `$1,234,567.89`, `$0.50`
+- Use comma separators for thousands and 2 decimal places for amounts under $1M
+- For large amounts, abbreviate: `$1.2M`, `$4.5K`, `$2.3B`
+- Use JetBrains Mono font (the `font-mono` token from design-tokens) for all monetary values
+- Default text color: brand-lime for the user's own balance, brand-success (#34D399) for gains, brand-danger (#F87171) for losses
+- Never write "cash" or "credits" or "coins" in the UI — always use the dollar notation
+
+**Internal naming:**
+- Database column `cashBalance` is kept as-is (legacy, internal, no user sees it)
+- BigInt values stored as cents: `1000000n` cents = `$10,000.00` displayed
+- API response fields use `balanceCents` and similar — internal only
+- Constants: `STARTING_BALANCE_CENTS`, `STOCK_CREATION_COST_CENTS`, etc. stay named in cents
+- Helper functions: `formatDollars(cents: bigint): string` is the canonical formatter
+
+**Compliance reminders:**
+- Always include "play money only" or "13+ only · play money only" in legal-adjacent UI surfaces (footer, signup screens, settings)
+- Never describe Stock Wars as an "exchange," "broker," "trading platform" in legal copy — use "game," "simulator," "play-money game"
+- The dollar amounts are a brand choice, not a regulatory position
 
 ## Tech stack — do not change without asking
 
@@ -98,7 +121,7 @@ When building web features, do not try to make them work on mobile. When buildin
 ### Typography
 - Display (headings, big numbers): Space Grotesk Bold
 - Body (UI text, descriptions): Inter
-- Mono (prices, tickers, numerics): JetBrains Mono
+- Mono (prices, tickers, numerics, dollar amounts): JetBrains Mono
 - Never introduce a new font without asking.
 
 ### Visual style
@@ -114,6 +137,7 @@ When building web features, do not try to make them work on mobile. When buildin
 - Sounds like a chill teen, not a marketing department
 - "Trade stocks of anything." NOT "Welcome to a comprehensive trading platform."
 - "#1 stock right now" NOT "Currently leading in market capitalization"
+- "Get $10,000 to start" NOT "Receive a starting balance of 10,000 credits"
 
 ## Pricing engine
 
@@ -123,46 +147,64 @@ Formula: `y = TOTAL_SUPPLY - (TOTAL_SUPPLY × VIRTUAL_RESERVE) / (VIRTUAL_RESERV
 
 - `TOTAL_SUPPLY` = 1,000,000 (1M shares per stock, whole numbers only)
 - `VIRTUAL_RESERVE` = 30,000 (controls curve steepness)
-- `x` = total cash spent on the stock (cumulative)
+- `x` = total cash spent on the stock (cumulative, in cents as BigInt)
 - `y` = total shares bought out of supply
 
-Per-stock state in DB: `cashIn` (BigInt) and `sharesOut` (BigInt). Everything else (current price, market cap, % change) is calculated from these two values. Never store derived values as state.
+Per-stock state in DB: `cashIn` (BigInt cents) and `sharesOut` (BigInt). Everything else (current price, market cap, % change) is calculated from these two values. Never store derived values as state.
 
 ## Auth: lazy user provisioning, not webhooks
 
-Stock Wars does NOT use Clerk webhooks for user lifecycle events. Instead, the
-auth middleware lazily creates the Postgres `User` row the first time it sees
-a Clerk session whose `clerkId` isn't in our DB. The flow:
+Stock Wars does NOT use Clerk webhooks for user lifecycle events. Instead, the auth middleware lazily creates the Postgres `User` row the first time it sees a Clerk session whose `clerkId` isn't in our DB. The flow:
 
-1. Frontend calls `POST /api/auth/create-guest` → API uses Clerk Backend SDK
-   to create the Clerk user, returns a sign-in ticket.
-2. Frontend exchanges the ticket via Clerk's `signIn.create({ strategy: 'ticket' })`,
-   then `setActive`, then navigates.
-3. First authenticated API request hits the auth middleware. It verifies the
-   JWT, sees no Postgres `User`, calls `provisionUserFromClerk(clerkId)` which
-   pulls the username/email from the Clerk Backend SDK, creates the `User` row
-   with `cashBalance: STARTING_BALANCE_CENTS`, and writes a `SIGNUP_BONUS`
-   `Transaction` row with `externalRef: clerk:user.created:<clerkId>` for
-   idempotency.
+1. Frontend calls `POST /api/auth/create-guest` → API uses Clerk Backend SDK to create the Clerk user, returns a sign-in ticket.
+2. Frontend exchanges the ticket via Clerk's `signIn.create({ strategy: 'ticket' })`, then `setActive`, then navigates.
+3. First authenticated API request hits the auth middleware. It verifies the JWT, sees no Postgres `User`, calls `provisionUserFromClerk(clerkId)` which pulls the username/email from the Clerk Backend SDK, creates the `User` row with `cashBalance: STARTING_BALANCE_CENTS`, and writes a `SIGNUP_BONUS` `Transaction` row with `externalRef: clerk:user.created:<clerkId>` for idempotency.
 
-When the user mutates their Clerk identity (adds an email, changes username),
-the settings page calls `POST /api/me/sync-from-clerk` to mirror the change
-into Postgres — including flipping `accountClaimedAt` when a guest adds a
-real email. Account deletion goes through `POST /api/me/delete`, which marks
-the row banned then calls Clerk's `deleteUser`.
+When the user mutates their Clerk identity (adds an email, changes username), the settings page calls `POST /api/me/sync-from-clerk` to mirror the change into Postgres — including flipping `accountClaimedAt` when a guest adds a real email. Account deletion goes through `POST /api/me/delete`, which marks the row banned then calls Clerk's `deleteUser`.
 
-**Do not add a Clerk webhook handler.** No public tunnel is required for local
-dev, and there is no race window between "Clerk created the user" and "Postgres
-caught up" because provisioning is synchronous on the request that needs the
-row.
+**Do not add a Clerk webhook handler.** No public tunnel is required for local dev, and there is no race window between "Clerk created the user" and "Postgres caught up" because provisioning is synchronous on the request that needs the row.
+
+Webhooks may be added back as a polish item in a later phase (Phase 7.5) once a stable production URL exists. The lazy provisioning will remain as a fallback. Both paths must use the same `externalRef` format for idempotency.
+
+## Balance changes: single source of truth
+
+ALL changes to a user's `cashBalance` go through `applyBalanceChange()` in `apps/api/src/services/balance.ts`. This is non-negotiable.
+
+```typescript
+async function applyBalanceChange({
+  userId: string,
+  amountCents: bigint,         // positive credit, negative debit
+  reason: TransactionReason,
+  externalRef?: string | null,
+  metadata?: Record<string, unknown>,
+}): Promise<{ newBalanceCents: bigint }>
+```
+
+Requirements:
+- Atomic Prisma `$transaction`
+- Read user, check balance for debits, update balance, insert Transaction row — all in one transaction
+- Idempotent via `externalRef` (Stripe events, signup bonuses, referral payouts all use this)
+- Throws typed errors for: user not found, insufficient balance, banned user
+
+Never write `prisma.user.update({ data: { cashBalance: { increment: X } } })` directly anywhere else in the codebase. Trade engines, claim flows, Stripe webhooks, admin tools — all use `applyBalanceChange()`. The Transaction audit log is then complete and trustworthy.
 
 ## Hard rules — never do these
 
-- Never implement direct user-to-user money transfers. Daily capped gifts (1k cash/day) are okay; unrestricted transfers are not.
-- Never use floating-point math for money.
+- Never implement direct user-to-user money transfers. Daily capped gifts ($10/day, where $10 = 1000 cents) are okay; unrestricted transfers are not.
+- Never use floating-point math for money. BigInt cents only.
 - Never call Stripe directly from the client. All payment logic goes through the Fastify backend.
 - Never use localStorage or sessionStorage for security-relevant state.
 - Never deploy without explicit confirmation in the chat. Local builds and tests are fine. Pushing to prod requires me saying "deploy" or "ship it."
+- Never bypass `applyBalanceChange()` for balance mutations.
+- Never display monetary values without the `$` prefix and proper formatting.
+
+## Testing philosophy
+
+- Unit tests cover correctness (atomicity, idempotency, race conditions, math) — these run on every commit via CI
+- Manual smoke tests at each phase boundary cover user-facing flows — 3-5 tests per phase, not exhaustive
+- Time-based features (cooldowns, streaks, cleanup jobs) are tested via dev-only endpoints that simulate time travel: `/api/dev/age-account`, `/api/dev/reset-streak`, `/api/dev/run-guest-cleanup`. These are gated behind `NODE_ENV !== 'production'` and never reachable in prod.
+- When unit tests pass, trust them. Don't manually re-verify logic that's already covered.
+- High-stakes flows (balance mutations, account creation, payments) deserve manual verification before commit. Polish features (loading states, error pages) don't.
 
 ## Working with this codebase
 
@@ -171,4 +213,4 @@ row.
 - When in doubt about which package or app a piece of code belongs in, ask.
 - When tests exist, run them after making changes. Do not declare work done if tests fail.
 - After significant changes, run `pnpm typecheck` and `pnpm lint` and fix any errors before saying you're finished.
-```
+- When dealing with money or auth, default to the most paranoid implementation. The cost of getting these wrong is enormous; the cost of being slightly slower or more verbose is trivial.
