@@ -11,10 +11,9 @@ const INACTIVITY_DAYS = 90;
  *
  * Policy:
  *   - "guest" = User with `accountClaimedAt: null` (never added a real email)
- *   - Deletion is fired via Clerk; the resulting `user.deleted` webhook flips
- *     our row to isBanned=true, banReason='self-deleted' so trade history FKs
- *     stay intact. We never hard-delete the User row.
- *   - Set CLEANUP_DRY_RUN=true to log without calling Clerk.
+ *   - Mark our Postgres row banned first (preserves trade history FKs), then
+ *     delete from Clerk. Doesn't depend on a webhook landing back here.
+ *   - Set CLEANUP_DRY_RUN=true to log without mutating anything.
  */
 export async function runGuestCleanup(logger: FastifyBaseLogger): Promise<{
   found: number;
@@ -47,7 +46,18 @@ export async function runGuestCleanup(logger: FastifyBaseLogger): Promise<{
   for (const u of candidates) {
     if (!u.clerkId) continue;
     try {
-      await clerk.users.deleteUser(u.clerkId);
+      await prisma.user.update({
+        where: { id: u.id },
+        data: { isBanned: true, banReason: 'cleanup-inactive-guest' },
+      });
+      try {
+        await clerk.users.deleteUser(u.clerkId);
+      } catch (clerkErr) {
+        logger.warn(
+          { err: clerkErr, userId: u.id },
+          '[cleanup-guests] clerk delete failed; row already marked banned',
+        );
+      }
       deleted++;
       logger.info({ userId: u.id, username: u.username }, '[cleanup-guests] deleted');
     } catch (err) {

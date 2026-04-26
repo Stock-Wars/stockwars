@@ -3,6 +3,7 @@ import type { User } from '@stockwars/db';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { clerkEnabled, env } from '../config.js';
 import { prisma } from '../lib/prisma.js';
+import { provisionUserFromClerk } from '../services/provision.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -10,14 +11,9 @@ declare module 'fastify' {
   }
 }
 
-// Routes that bypass auth: webhooks (verified separately), health checks,
-// and the guest-account creation endpoint (no session yet by definition).
-const PUBLIC_ROUTE_PREFIXES = [
-  '/api/webhooks',
-  '/api/health',
-  '/api/auth/',
-  '/api/public/',
-] as const;
+// Routes that bypass auth: health checks, the guest-account creation endpoint
+// (no session yet by definition), and public profile lookups.
+const PUBLIC_ROUTE_PREFIXES = ['/api/health', '/api/auth/', '/api/public/'] as const;
 
 function isPublicRoute(url: string): boolean {
   return PUBLIC_ROUTE_PREFIXES.some((p) => url === p.replace(/\/$/, '') || url.startsWith(p));
@@ -57,10 +53,15 @@ export async function registerAuthHook(app: FastifyInstance): Promise<void> {
       return reply;
     }
 
-    const user = await prisma.user.findUnique({ where: { clerkId: clerkUserId } });
+    let user = await prisma.user.findUnique({ where: { clerkId: clerkUserId } });
     if (!user) {
-      reply.code(401).send({ error: 'user_not_provisioned' });
-      return reply;
+      // Lazy provisioning: first authenticated request after Clerk sign-up
+      // creates the Postgres row + signup bonus (idempotent on externalRef).
+      user = await provisionUserFromClerk(clerkUserId, app.log);
+      if (!user) {
+        reply.code(500).send({ error: 'provisioning_failed' });
+        return reply;
+      }
     }
     if (user.isBanned) {
       reply.code(403).send({ error: 'banned', reason: user.banReason ?? null });

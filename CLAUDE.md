@@ -5,6 +5,7 @@ Stock Wars is a social game where users create stocks of anything (memes, friend
 
 Domain: stockwars.app
 Email: support@stockwars.app
+Fake currency: Use $ to simulate real money
 
 ## Tech stack — do not change without asking
 
@@ -126,6 +127,34 @@ Formula: `y = TOTAL_SUPPLY - (TOTAL_SUPPLY × VIRTUAL_RESERVE) / (VIRTUAL_RESERV
 - `y` = total shares bought out of supply
 
 Per-stock state in DB: `cashIn` (BigInt) and `sharesOut` (BigInt). Everything else (current price, market cap, % change) is calculated from these two values. Never store derived values as state.
+
+## Auth: lazy user provisioning, not webhooks
+
+Stock Wars does NOT use Clerk webhooks for user lifecycle events. Instead, the
+auth middleware lazily creates the Postgres `User` row the first time it sees
+a Clerk session whose `clerkId` isn't in our DB. The flow:
+
+1. Frontend calls `POST /api/auth/create-guest` → API uses Clerk Backend SDK
+   to create the Clerk user, returns a sign-in ticket.
+2. Frontend exchanges the ticket via Clerk's `signIn.create({ strategy: 'ticket' })`,
+   then `setActive`, then navigates.
+3. First authenticated API request hits the auth middleware. It verifies the
+   JWT, sees no Postgres `User`, calls `provisionUserFromClerk(clerkId)` which
+   pulls the username/email from the Clerk Backend SDK, creates the `User` row
+   with `cashBalance: STARTING_BALANCE_CENTS`, and writes a `SIGNUP_BONUS`
+   `Transaction` row with `externalRef: clerk:user.created:<clerkId>` for
+   idempotency.
+
+When the user mutates their Clerk identity (adds an email, changes username),
+the settings page calls `POST /api/me/sync-from-clerk` to mirror the change
+into Postgres — including flipping `accountClaimedAt` when a guest adds a
+real email. Account deletion goes through `POST /api/me/delete`, which marks
+the row banned then calls Clerk's `deleteUser`.
+
+**Do not add a Clerk webhook handler.** No public tunnel is required for local
+dev, and there is no race window between "Clerk created the user" and "Postgres
+caught up" because provisioning is synchronous on the request that needs the
+row.
 
 ## Hard rules — never do these
 

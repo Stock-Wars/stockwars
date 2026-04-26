@@ -1,8 +1,10 @@
 import type { FastifyInstance } from 'fastify';
+import { getClerkClient } from '../lib/clerk.js';
 import { AlreadyClaimedError, UserBannedError, UserNotFoundError } from '../lib/errors.js';
 import { prisma } from '../lib/prisma.js';
 import { toMeUser } from '../lib/serialize.js';
 import { requireUser } from '../middleware/auth.js';
+import { syncUserFromClerk } from '../services/provision.js';
 import {
   recordClaimPromptDismissed,
   recordClaimPromptShown,
@@ -64,5 +66,36 @@ export async function meRoutes(app: FastifyInstance): Promise<void> {
       }
       throw err;
     }
+  });
+
+  // Pull current username/email from Clerk into the Postgres row. Frontend
+  // calls this after the user adds an email or otherwise mutates their Clerk
+  // identity so accountClaimedAt flips without waiting for a webhook.
+  app.post('/api/me/sync-from-clerk', async (req) => {
+    const user = requireUser(req);
+    const updated = await syncUserFromClerk(user);
+    return { user: toMeUser(updated) };
+  });
+
+  // User-initiated account deletion. We mark banned in Postgres first so any
+  // in-flight requests fail fast, then delete from Clerk. Fully synchronous —
+  // no webhook required.
+  app.post('/api/me/delete', async (req) => {
+    const user = requireUser(req);
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { isBanned: true, banReason: 'self-deleted' },
+    });
+    if (user.clerkId) {
+      try {
+        await getClerkClient().users.deleteUser(user.clerkId);
+      } catch (err) {
+        // Already-deleted in Clerk, or Clerk-unreachable. Don't roll back the
+        // ban — the user wanted out, and the Postgres row is the source of
+        // truth for whether they can transact.
+        app.log.error({ err, clerkId: user.clerkId }, 'clerk delete failed');
+      }
+    }
+    return { ok: true };
   });
 }

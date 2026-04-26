@@ -8,7 +8,6 @@ import { registerAuthHook } from './middleware/auth.js';
 import { authRoutes } from './routes/auth.js';
 import { meRoutes } from './routes/me.js';
 import { publicRoutes } from './routes/public.js';
-import { webhookRoutes } from './routes/webhooks.js';
 
 export async function buildApp() {
   const app = Fastify({
@@ -22,10 +21,6 @@ export async function buildApp() {
     credentials: true,
   });
   await app.register(cookie);
-
-  // Register webhook content-type parser BEFORE other routes so the raw body
-  // hook is in place when the webhook route fires.
-  await app.register(webhookRoutes);
 
   await registerAuthHook(app);
 

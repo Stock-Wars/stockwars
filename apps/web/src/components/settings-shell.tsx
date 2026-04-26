@@ -1,11 +1,14 @@
 'use client';
 
 import { Button } from '@/components/ui/button';
-import { SignInButton, useUser } from '@clerk/nextjs';
+import { useAuthedApi } from '@/lib/use-authed-api';
+import { SignInButton, useClerk, useUser } from '@clerk/nextjs';
 import { useEffect, useState } from 'react';
 
 export function SettingsShell() {
   const { user, isLoaded } = useUser();
+  const { signOut } = useClerk();
+  const api = useAuthedApi();
   const [username, setUsername] = useState('');
   const [savingUsername, setSavingUsername] = useState(false);
   const [usernameMsg, setUsernameMsg] = useState<string | null>(null);
@@ -14,6 +17,16 @@ export function SettingsShell() {
   useEffect(() => {
     if (user?.username) setUsername(user.username);
   }, [user?.username]);
+
+  // After Clerk's modal flow finishes adding an email, re-sync the Postgres
+  // row so accountClaimedAt flips. No webhook required.
+  useEffect(() => {
+    if (!user) return;
+    const email = user.primaryEmailAddress?.emailAddress;
+    if (email && !email.startsWith('guest_')) {
+      api.syncFromClerk().catch((err) => console.error('sync-from-clerk failed', err));
+    }
+  }, [api, user, user?.primaryEmailAddress?.emailAddress]);
 
   if (!isLoaded) return <p className="container py-12 text-brand-textSecondary">Loading…</p>;
   if (!user) return <p className="container py-12 text-brand-down">Sign in to access settings.</p>;
@@ -26,6 +39,8 @@ export function SettingsShell() {
     setUsernameMsg(null);
     try {
       await user.update({ username });
+      // Mirror the username change into Postgres immediately.
+      await api.syncFromClerk();
       setUsernameMsg('Saved.');
     } catch (err) {
       setUsernameMsg(err instanceof Error ? err.message : 'Could not save.');
@@ -35,7 +50,6 @@ export function SettingsShell() {
   }
 
   async function deleteAccount() {
-    if (!user) return;
     if (
       !confirm(
         'Permanently delete your account? Your trade history will be retained but you will be signed out and unable to sign back in.',
@@ -44,7 +58,9 @@ export function SettingsShell() {
       return;
     setDeleting(true);
     try {
-      await user.delete();
+      // API marks our row banned then deletes from Clerk — no webhook race.
+      await api.deleteAccount();
+      await signOut();
       window.location.href = '/';
     } catch (err) {
       console.error(err);

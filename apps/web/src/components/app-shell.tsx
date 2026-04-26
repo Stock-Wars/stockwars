@@ -13,9 +13,6 @@ type LoadState =
   | { kind: 'ready'; me: MeResponse['user'] }
   | { kind: 'error'; message: string };
 
-const PROVISION_RETRIES = 6;
-const PROVISION_BACKOFF_MS = 500;
-
 export function AppShell() {
   // Wait for Clerk's auth context to load and a session to be present before
   // touching the API — otherwise getToken() returns null and the request
@@ -35,35 +32,23 @@ export function AppShell() {
 
     let cancelled = false;
     async function load() {
-      // The user.created webhook may not have landed yet — retry a few times
-      // on `user_not_provisioned` so a slow tunnel doesn't show a hard error.
-      for (let attempt = 0; attempt < PROVISION_RETRIES; attempt++) {
-        try {
-          const session = await api.sessionStart();
-          if (cancelled) return;
-          const me = await api.me();
-          if (cancelled) return;
-          setState({ kind: 'ready', me: me.user });
-          if (session.shouldShowClaimPrompt) setShowPrompt(true);
-          return;
-        } catch (err) {
-          if (cancelled) return;
-          const isProvisioning =
-            err instanceof ApiError &&
-            err.status === 401 &&
-            (err.body as { error?: string } | null)?.error === 'user_not_provisioned';
-          if (isProvisioning && attempt < PROVISION_RETRIES - 1) {
-            await new Promise((r) => setTimeout(r, PROVISION_BACKOFF_MS));
-            continue;
-          }
-          const message =
-            err instanceof ApiError && err.status === 401
-              ? 'You need to sign in to view this page.'
-              : 'Could not load your account.';
-          setState({ kind: 'error', message });
-          console.error(err);
-          return;
-        }
+      try {
+        // Auth middleware lazily provisions the Postgres User row on this
+        // first call if it doesn't exist yet — no webhook race to absorb.
+        const session = await api.sessionStart();
+        if (cancelled) return;
+        const me = await api.me();
+        if (cancelled) return;
+        setState({ kind: 'ready', me: me.user });
+        if (session.shouldShowClaimPrompt) setShowPrompt(true);
+      } catch (err) {
+        if (cancelled) return;
+        const message =
+          err instanceof ApiError && err.status === 401
+            ? 'You need to sign in to view this page.'
+            : 'Could not load your account.';
+        setState({ kind: 'error', message });
+        console.error(err);
       }
     }
     load();

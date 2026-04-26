@@ -114,6 +114,14 @@ export class ApiClient {
   publicProfile(username: string): Promise<PublicProfile> {
     return this.request(`/api/public/users/${encodeURIComponent(username)}`);
   }
+
+  syncFromClerk(): Promise<MeResponse> {
+    return this.request('/api/me/sync-from-clerk', { method: 'POST', body: '{}' });
+  }
+
+  deleteAccount(): Promise<{ ok: true }> {
+    return this.request('/api/me/delete', { method: 'POST', body: '{}' });
+  }
 }
 
 export function formatCash(cents: string | bigint, opts: { withSymbol?: boolean } = {}): string {

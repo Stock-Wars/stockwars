@@ -13,10 +13,10 @@ const EnvSchema = z.object({
     .regex(/^sk_(test|live)_[A-Za-z0-9]+$/, 'CLERK_SECRET_KEY must be a real Clerk key')
     .optional(),
   CLERK_PUBLISHABLE_KEY: z.string().optional(),
-  CLERK_WEBHOOK_SECRET: z
-    .string()
-    .regex(/^whsec_[A-Za-z0-9+/=]+$/, 'CLERK_WEBHOOK_SECRET must look like whsec_…')
-    .optional(),
+  // CLERK_WEBHOOK_SECRET is no longer required — auth uses lazy provisioning,
+  // not webhooks. Kept here as `unknown` so a stale .env entry doesn't fail
+  // validation, in case someone reintroduces webhooks in a future phase.
+  CLERK_WEBHOOK_SECRET: z.string().optional(),
   GUEST_EMAIL_DOMAIN: z.string().default('stockwars.app'),
   CLEANUP_DRY_RUN: z
     .union([z.boolean(), z.string()])
