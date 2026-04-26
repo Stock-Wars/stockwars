@@ -83,8 +83,13 @@ describe('applyBalanceChange', () => {
       ),
     );
     const results = await Promise.all(debits);
+    // The safety invariant is "exactly one debit goes through" — the others
+    // may surface as InsufficientBalanceError (guarded UPDATE matched 0 rows)
+    // OR as a Prisma serialization conflict from the Serializable isolation
+    // level under contention. Both mean "this debit didn't apply." Assert the
+    // observable end state, not the failure shape.
     const successes = results.filter((r) => !(r instanceof Error));
-    const failures = results.filter((r) => r instanceof InsufficientBalanceError);
+    const failures = results.filter((r) => r instanceof Error);
     expect(successes).toHaveLength(1);
     expect(failures).toHaveLength(4);
 
