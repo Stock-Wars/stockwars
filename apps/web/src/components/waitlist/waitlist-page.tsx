@@ -5,10 +5,8 @@ import { ProductProofSection } from '@/components/waitlist/product-proof-section
 import { WaitlistSignupForm } from '@/components/waitlist/signup-form';
 import { WaitlistSuccessCard } from '@/components/waitlist/success-card';
 import { Wordmark } from '@/components/wordmark';
-import { useUser } from '@clerk/nextjs';
 import type { WaitlistSignupResponse, WaitlistStatusResponse } from '@stockwars/api-client';
 import { TrendingUp } from 'lucide-react';
-import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 
 // Same-origin status fetch. See signup-form.tsx for why we don't
@@ -71,32 +69,23 @@ const HERO_CANDLES: Candle[] = [
  *
  * On mount, checks for a self-cookie set by a prior signup —
  * /api/waitlist/status revives the success state so a refresh
- * doesn't drop the user back to the form. Claimed users get
- * bounced to /app since the in-app product is what they're
- * actually here for.
+ * doesn't drop the user back to the form.
  *
  * Layout flips on success: the 2-column hero (form + chart)
  * collapses to a single centered column showing only the success
  * card. The marketing copy and chart are aimed at converting an
  * unconverted visitor; once they're in, that real estate becomes
  * noise around the position number.
+ *
+ * No Clerk dependency here on purpose: this surface ships before
+ * the trading app, on a Vercel deploy that doesn't have Clerk env
+ * vars wired up. The "redirect claimed users to /app" feature from
+ * the original spec was meaningless on prod (no /app deploy yet);
+ * adds it back when the product launches.
  */
 export function WaitlistPage() {
-  const router = useRouter();
-  const { user, isLoaded } = useUser();
   const [result, setResult] = useState<WaitlistStatusResponse | null>(null);
   const [restoring, setRestoring] = useState(true);
-
-  // Bounce claimed (real-email) Clerk users to the in-app shell.
-  // Guests stay on the waitlist — the spec is explicit that
-  // anyone hitting / mid-launch sees the waitlist, not the game.
-  useEffect(() => {
-    if (!isLoaded) return;
-    const primaryEmail = user?.primaryEmailAddress?.emailAddress ?? null;
-    const isClaimedUser =
-      Boolean(user) && primaryEmail !== null && !primaryEmail.startsWith('guest_');
-    if (isClaimedUser) router.replace('/app');
-  }, [isLoaded, user, router]);
 
   useEffect(() => {
     track('waitlist_page_viewed');
