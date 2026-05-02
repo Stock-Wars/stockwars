@@ -38,6 +38,7 @@
   },
   "devDependencies": {
     "@clerk/types": "^4.101.20",
+    "@prisma/nextjs-monorepo-workaround-plugin": "^7.8.0",
     "@types/node": "20.17.10",
     "@types/react": "18.3.16",
     "@types/react-dom": "18.3.5",

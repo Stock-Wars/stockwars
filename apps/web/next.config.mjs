@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PrismaPlugin } from '@prisma/nextjs-monorepo-workaround-plugin';
 
 // Next reads env files from the app's directory only — not the monorepo root.
 // The repo's source of truth is `<root>/.env`, so we backfill any unset (or
@@ -26,9 +27,25 @@ try {
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  // Tell Next's file tracer the deploy root is the monorepo, not apps/web.
+  // Required so traced files outside apps/web (like the Prisma engine in
+  // <root>/node_modules) actually ship to the deployed function.
+  outputFileTracingRoot: resolve(__dirname, '../..'),
+  // Vercel's serverless runtime is Amazon Linux + OpenSSL 3; Prisma needs
+  // its rhel-openssl-3.0.x query engine binary at runtime. nft can't
+  // statically trace this `.node` file through pnpm's symlinked layout,
+  // so the official Prisma workaround plugin copies the engine into the
+  // server-side webpack output where nft can find it.
+  webpack: (config, { isServer }) => {
+    if (isServer) {
+      config.plugins = [...(config.plugins ?? []), new PrismaPlugin()];
+    }
+    return config;
+  },
   transpilePackages: [
     '@stockwars/api-client',
     '@stockwars/config',
+    '@stockwars/db',
     '@stockwars/design-tokens',
     '@stockwars/types',
   ],
