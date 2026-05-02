@@ -6,6 +6,11 @@ import { useUser } from '@clerk/nextjs';
 import Link from 'next/link';
 import { useState } from 'react';
 
+// Skip static prerender — this page calls useUser() and the build
+// runs without Clerk env vars in waitlist-only deploys, which would
+// throw "useUser can only be used within <ClerkProvider />".
+export const dynamic = 'force-dynamic';
+
 /**
  * Unsubscribe landing page linked from the daily digest email. CAN-SPAM
  * compliance wants this to be a single-action, no-login-required page.

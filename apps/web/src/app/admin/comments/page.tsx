@@ -7,6 +7,11 @@ import { ApiError, type ModCommentRow, type ModLogRow } from '@stockwars/api-cli
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 
+// Skip static prerender — this page calls useUser() and the build
+// runs without Clerk env vars in waitlist-only deploys, which would
+// throw "useUser can only be used within <ClerkProvider />".
+export const dynamic = 'force-dynamic';
+
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 const ONE_WEEK_MS = 7 * ONE_DAY_MS;
 // "Forever" sets the ban 100 years out — far enough to mean indefinite,
