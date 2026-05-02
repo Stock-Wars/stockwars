@@ -2,7 +2,13 @@ import { verifyToken } from '@clerk/backend';
 import type { User } from '@stockwars/db';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { clerkEnabled, env } from '../config.js';
+import {
+  GUEST_MERGE_COOKIE,
+  guestMergeCookieAttributes,
+  verifyGuestMergeMarker,
+} from '../lib/guest-merge-cookie.js';
 import { prisma } from '../lib/prisma.js';
+import { MergeAccountsError, mergeAccounts } from '../services/account-merge.js';
 import { provisionUserFromClerk } from '../services/provision.js';
 
 declare module 'fastify' {
@@ -12,8 +18,14 @@ declare module 'fastify' {
 }
 
 // Routes that bypass auth: health checks, the guest-account creation endpoint
-// (no session yet by definition), and public profile lookups.
-const PUBLIC_ROUTE_PREFIXES = ['/api/health', '/api/auth/', '/api/public/'] as const;
+// (no session yet by definition), public profile lookups, and the pre-launch
+// waitlist (signups happen before any Clerk identity exists).
+const PUBLIC_ROUTE_PREFIXES = [
+  '/api/health',
+  '/api/auth/',
+  '/api/public/',
+  '/api/waitlist/',
+] as const;
 
 function isPublicRoute(url: string): boolean {
   return PUBLIC_ROUTE_PREFIXES.some((p) => url === p.replace(/\/$/, '') || url.startsWith(p));
@@ -54,14 +66,17 @@ export async function registerAuthHook(app: FastifyInstance): Promise<void> {
     }
 
     let user = await prisma.user.findUnique({ where: { clerkId: clerkUserId } });
+    let justCreatedThisRequest = false;
     if (!user) {
       // Lazy provisioning: first authenticated request after Clerk sign-up
       // creates the Postgres row + signup bonus (idempotent on externalRef).
-      user = await provisionUserFromClerk(clerkUserId, app.log);
-      if (!user) {
+      const provisioned = await provisionUserFromClerk(clerkUserId, app.log);
+      if (!provisioned) {
         reply.code(500).send({ error: 'provisioning_failed' });
         return reply;
       }
+      user = provisioned.user;
+      justCreatedThisRequest = provisioned.justCreated;
     }
     if (user.isBanned) {
       reply.code(403).send({ error: 'banned', reason: user.banReason ?? null });
@@ -69,6 +84,59 @@ export async function registerAuthHook(app: FastifyInstance): Promise<void> {
     }
 
     req.user = user;
+
+    // Auto-merge: if this request just materialized a fresh User row
+    // AND a signed `pending guest merge` cookie is present, transfer
+    // the orphan guest's data onto this account before the request
+    // proceeds. The cookie is set by /api/me/mark-pending-guest-merge
+    // right before the guest's Clerk session is signed out, so the
+    // user id survives the sign-up boundary.
+    //
+    // Failure here is logged and silenced — the user just signed up,
+    // and refusing to authenticate them because of a merge edge case
+    // is worse than dropping the merge. They can be merged manually
+    // via /api/admin/merge-accounts later.
+    if (justCreatedThisRequest && user) {
+      const cookies = req.cookies as Record<string, string | undefined> | undefined;
+      const raw = cookies?.[GUEST_MERGE_COOKIE];
+      const marker = raw ? verifyGuestMergeMarker(raw) : null;
+      if (marker && marker.userId !== user.id) {
+        try {
+          await mergeAccounts({
+            sourceUserId: marker.userId,
+            targetUserId: user.id,
+          });
+          // Refresh the in-memory user — the merge credited a new
+          // balance via applyBalanceChange, and downstream handlers
+          // see `req.user.cashBalance`. Without this re-read they'd
+          // see the pre-merge $10k starting balance for one request.
+          const refreshed = await prisma.user.findUnique({ where: { id: user.id } });
+          if (refreshed) {
+            req.user = refreshed;
+          }
+        } catch (err) {
+          if (err instanceof MergeAccountsError) {
+            app.log.warn(
+              { err, sourceUserId: marker.userId, targetUserId: user.id },
+              'auto-merge skipped',
+            );
+          } else {
+            app.log.error(
+              { err, sourceUserId: marker.userId, targetUserId: user.id },
+              'auto-merge failed',
+            );
+          }
+        } finally {
+          // Always clear the cookie — successful merge or not. Keeping
+          // it would either re-trigger an idempotent no-op merge on
+          // every subsequent request (wasted DB roundtrip) or, if the
+          // cookie pointed at a now-banned source, log a warning each
+          // time. The mergeAccounts service is idempotent so even if
+          // the cookie survived, no double-credit can happen.
+          reply.clearCookie(GUEST_MERGE_COOKIE, guestMergeCookieAttributes());
+        }
+      }
+    }
   });
 }
 

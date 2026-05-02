@@ -1,5 +1,6 @@
 'use client';
 
+import { InfoTooltip } from '@/components/info-tooltip';
 import { Button } from '@/components/ui/button';
 import { useAuthedApi } from '@/lib/use-authed-api';
 import { ApiError, formatDollars } from '@stockwars/api-client';
@@ -9,6 +10,13 @@ type StreakCardProps = {
   initialStreakDays: number;
   initialBalanceCents: string;
   initialLastClaimAt: string | null;
+  /**
+   * Fired after a successful claim. The card updates its own balance
+   * + streak optimistically, but every other surface (net worth tile,
+   * portfolio holdings) lives in the parent — without this callback
+   * the parent's cash + net-worth values stay one daily-bonus stale.
+   */
+  onClaimed?: () => void;
 };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -22,6 +30,7 @@ export function StreakCard({
   initialStreakDays,
   initialBalanceCents,
   initialLastClaimAt,
+  onClaimed,
 }: StreakCardProps) {
   const api = useAuthedApi();
   const [streak, setStreak] = useState(initialStreakDays);
@@ -40,6 +49,7 @@ export function StreakCard({
       setStreak(result.streakDays);
       setBalance(result.balanceCents);
       setNextClaimAt(new Date(result.nextClaimAt));
+      onClaimed?.();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
         setError('Already claimed today — come back tomorrow.');
@@ -62,7 +72,8 @@ export function StreakCard({
       </div>
       <div className="mb-2 flex items-center gap-2 font-mono text-xs uppercase tracking-wider text-brand-textSecondary">
         <span>Daily streak</span>
-        <span className="text-brand-textPrimary">Day {streak}</span>
+        <InfoTooltip content="Claim every day to grow your streak. Bigger streaks = bigger rewards." />
+        <span className="ml-auto text-brand-textPrimary">Day {streak}</span>
       </div>
       <div className="mb-4 flex gap-1">
         {(['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'd7'] as const).map((slot, i) => (

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 480" width="1600" height="480">
+  <g transform="translate(180 240)">
+    <g transform="rotate(-30)">
+      <line x1="0" y1="-150" x2="0" y2="150" stroke="#c6f24e" stroke-width="18" stroke-linecap="round"/>
+      <rect x="-44" y="-100" width="88" height="200" rx="10" fill="#c6f24e"/>
+    </g>
+    <g transform="rotate(30)">
+      <line x1="0" y1="-150" x2="0" y2="-100" stroke="#ff5577" stroke-width="18" stroke-linecap="round"/>
+      <line x1="0" y1="100" x2="0" y2="150" stroke="#ff5577" stroke-width="18" stroke-linecap="round"/>
+      <rect x="-44" y="-100" width="88" height="200" rx="10" fill="none" stroke="#ff5577" stroke-width="18"/>
+    </g>
+  </g>
+  <text x="400" y="298" font-family="ui-rounded, 'SF Pro Rounded', 'Nunito', 'Quicksand', system-ui, sans-serif" font-weight="800" font-size="200" fill="#0a0f1c" letter-spacing="-6">Stock Wars</text>
+</svg>

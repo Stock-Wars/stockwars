@@ -2,7 +2,12 @@
 // All monetary values are BigInt in cents — never floats.
 
 generator client {
-  provider = "prisma-client-js"
+  provider      = "prisma-client-js"
+  // `native` covers local dev (macOS / linux dev boxes); the rhel
+  // target is what Vercel's serverless runtime (Amazon Linux 2 +
+  // OpenSSL 3) needs at runtime. Without it, the deployed function
+  // throws "Prisma Client could not locate the Query Engine."
+  binaryTargets = ["native", "rhel-openssl-3.0.x"]
 }
 
 datasource db {
@@ -38,6 +43,49 @@ enum TransactionReason {
   ADMIN_ADJUSTMENT
 }
 
+enum ReactionType {
+  SEND
+  REKT
+  HOLD
+  PUMP
+  DUMP
+  BAG
+}
+
+enum NotificationKind {
+  COMMENT_ON_HELD_STOCK
+  REPLY_TO_YOUR_COMMENT
+  REACTION_ON_YOUR_COMMENT
+  BUY_ON_YOUR_STOCK
+  SELL_ON_YOUR_STOCK
+  // Phase 4 follow-up: fired when the user lands in the top 10 of
+  // a leaderboard. STOCK variant goes to the stock's creator (not
+  // holders); the trader/creator variants go to the user themselves.
+  // Deduped per (recipient, kind, current week) so a viral stock
+  // doesn't spam its creator.
+  LEADERBOARD_RANK_TRADER
+  LEADERBOARD_RANK_CREATOR
+  LEADERBOARD_RANK_STOCK
+  // Phase 4 follow-up: someone liked one of your stocks. Debounced
+  // so a viral stock doesn't spam the creator (existing recent
+  // notification gets its actor + createdAt updated instead).
+  LIKE_ON_YOUR_STOCK
+  // Phase 5: someone joined via your referral link AND completed
+  // their first trade — both sides got paid out. Fired from inside
+  // maybePayReferralBonus() in the same transaction as the payouts
+  // so the referrer's bell shows the payout instead of a silent
+  // balance change. One row per referred user (idempotent on the
+  // (recipient, kind, actorId) tuple via the same lifetime check
+  // we use for LIKE_ON_YOUR_STOCK).
+  REFERRAL_PAID
+}
+
+enum LeaderboardCategory {
+  TOP_TRADERS_WEEKLY
+  TOP_CREATORS_WEEKLY
+  TOP_STOCKS_WEEKLY
+}
+
 model User {
   id                       String    @id @default(cuid())
   clerkId                  String?   @unique
@@ -47,6 +95,10 @@ model User {
   isAdmin                  Boolean   @default(false)
   isBanned                 Boolean   @default(false)
   banReason                String?
+  // Phase 2.6 reset: distinct from isBanned. Self-deletion frees the email
+  // and username slots so the user (or anyone else) can sign up with them
+  // again. Trades referencing this row stay readable but render as `@deleted`.
+  isDeleted                Boolean   @default(false)
   strikes                  Int       @default(0)
   hasPurchasedStarterPack  Boolean   @default(false)
   referralCode             String    @unique
@@ -63,11 +115,60 @@ model User {
   cosmeticUnlockedAt          DateTime?
   engagementMilestones        Json      @default("{}")
 
-  stocksCreated  Stock[]         @relation("StockCreator")
+  // Phase 3.3: opt-out of the daily email digest. Default ON for new
+  // users; the unsubscribe link in the email and the settings toggle
+  // both flip this.
+  emailDigestEnabled       Boolean   @default(true)
+  // Phase 3.3: soft ban from posting comments / replies / reactions.
+  // Mod tools set this; reads >= now() block writes through the
+  // comment service.
+  commentBannedUntil       DateTime?
+
+  // Phase 3.3 follow-up: per-recipient notification preferences. The
+  // master `notificationsEnabled` is the kill switch — when false the
+  // notification service skips inserting any in-app row regardless of
+  // the per-kind flags below. Per-kind flags then gate individual
+  // notification kinds when the master is on. All default true so
+  // existing users keep getting notifications until they opt out.
+  notificationsEnabled              Boolean @default(true)
+  notifyCommentsOnHeldStock         Boolean @default(true)
+  notifyRepliesToYourComment        Boolean @default(true)
+  notifyReactionsOnYourComment      Boolean @default(true)
+  notifyBuysOfYourStock             Boolean @default(true)
+  notifySellsOfYourStock            Boolean @default(true)
+  // Phase 4 follow-up: covers all three leaderboard-rank kinds
+  // (TRADER / CREATOR / STOCK). Splitting it into three toggles is
+  // overkill — users either care about leaderboard nudges or they
+  // don't.
+  notifyLeaderboardAppearances      Boolean @default(true)
+  // Phase 4 follow-up: gates LIKE_ON_YOUR_STOCK notifications.
+  notifyLikesOnYourStock            Boolean @default(true)
+  // Phase 5: gates REFERRAL_PAID notifications. Default ON because
+  // the payout-confirmation pulse is the whole point of the
+  // referral loop — silencing it by default would defeat the
+  // mechanic. Settings page exposes the toggle alongside the
+  // other per-kind flags.
+  notifyReferralPayouts             Boolean @default(true)
+
+  // Phase 4: first time the user appeared in the top 10 of any
+  // leaderboard. The leaderboard handlers fan-out a background
+  // recordEngagement('first_leaderboard_appearance') for any user
+  // in the current top 10 whose timestamp is null; the engagement
+  // helper's idempotency keeps repeat calls cheap.
+  firstLeaderboardAppearanceAt      DateTime?
+
+  stocksCreated  Stock[]            @relation("StockCreator")
   holdings       Holding[]
   trades         Trade[]
   transactions   Transaction[]
   reportsFiled   ModerationReport[]
+  comments       Comment[]
+  reactions      CommentReaction[]
+  notifications  Notification[]     @relation("UserNotifications")
+  realizedPnl    RealizedPnl[]
+  netWorthSnapshots UserNetWorthSnapshot[]
+  stockLikes     StockLike[]
+  stockViews     StockView[]
 
   @@index([referredByUserId])
 }
@@ -80,9 +181,17 @@ model Stock {
   creatorId        String
   cashIn           BigInt      @default(0)
   sharesOut        BigInt      @default(0)
-  allTimeHighCents BigInt      @default(0)
+  // High-water mark of cashIn over the stock's lifetime. Used to derive ATH
+  // price at display time via priceCents(maxCashInCents). Never goes down.
+  maxCashInCents   BigInt      @default(0)
   volume24hCents   BigInt      @default(0)
   holderCount      Int         @default(0)
+  // Phase 4 follow-up: denormalized counts for likes + unique
+  // viewers. Both are kept in sync inside the same transaction
+  // that mutates the underlying StockLike / StockView rows so a
+  // discovery-feed read never needs to COUNT(*) at request time.
+  likeCount        Int         @default(0)
+  viewerCount      Int         @default(0)
   status           StockStatus @default(ACTIVE)
   moderationFlag   String?
   createdAt        DateTime    @default(now())
@@ -93,6 +202,11 @@ model Stock {
   holdings      Holding[]
   trades        Trade[]
   priceHistory  PriceHistory[]
+  comments      Comment[]
+  tradeWindows  StockTradeWindow[]
+  realizedPnl   RealizedPnl[]
+  likes         StockLike[]
+  views         StockView[]
 
   @@index([cashIn(sort: Desc)])
   @@index([volume24hCents(sort: Desc)])
@@ -102,13 +216,26 @@ model Stock {
 }
 
 model Holding {
-  id                String   @id @default(cuid())
-  userId            String
-  stockId           String
-  shares            BigInt
-  avgBuyPriceCents  BigInt
-  createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
+  id                   String   @id @default(cuid())
+  userId               String
+  stockId              String
+  shares               BigInt
+  // Cumulative cash spent on currently-held shares (excludes fees). Avg cost
+  // is computed at display time as totalCashSpentCents / shares so we never
+  // store sub-cent prices in integer cents — that was the avg-cost rounding
+  // bug we hit on sub-dollar stocks. See trades.ts for the proportional
+  // adjustment on partial sells.
+  totalCashSpentCents  BigInt
+  // Phase 4: cost basis used for realized P&L on sells. INCLUDES the fees
+  // paid on each buy — that's what makes a no-movement buy→sell round-trip
+  // produce a realized P&L of `-(buyFee + sellFee)` rather than just
+  // `-sellFee`. Kept as a sibling to `totalCashSpentCents` because the two
+  // answer different questions and conflating them later when you need
+  // both is worse than the storage cost now: avg cost UI reads from
+  // `totalCashSpentCents`; realized P&L reads from `costBasisCents`.
+  costBasisCents       BigInt   @default(0)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
 
   user  User  @relation(fields: [userId], references: [id])
   stock Stock @relation(fields: [stockId], references: [id])
@@ -178,4 +305,255 @@ model ModerationReport {
 
   @@index([status, createdAt])
   @@index([targetType, targetId])
+}
+
+model Comment {
+  id        String    @id @default(cuid())
+  stockId   String
+  stock     Stock     @relation(fields: [stockId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  body      String    @db.VarChar(240)
+  createdAt DateTime  @default(now())
+  deletedAt DateTime?
+  // Phase 3.3: one-level reply chain. parentId is null for top-level
+  // comments and set to a top-level comment's id for replies. The
+  // service rejects parentId pointing at another reply (no nesting).
+  parentId  String?
+  parent    Comment?  @relation("CommentReplies", fields: [parentId], references: [id])
+  replies   Comment[] @relation("CommentReplies")
+  reactions CommentReaction[]
+
+  @@index([stockId, createdAt])
+  @@index([userId, createdAt])
+  @@index([stockId, parentId, createdAt])
+}
+
+model CommentReaction {
+  id        String       @id @default(cuid())
+  commentId String
+  userId    String
+  type      ReactionType
+  createdAt DateTime     @default(now())
+
+  comment   Comment      @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // 1 reaction per user per comment — switching type updates the
+  // existing row in place (handled in the reactions service).
+  @@unique([commentId, userId])
+  @@index([commentId])
+  @@index([userId])
+}
+
+model Notification {
+  id           String           @id @default(cuid())
+  userId       String           // recipient
+  kind         NotificationKind
+  // Denormalized payload — survives source-row deletion so the bell
+  // history doesn't blank out when comments / users are removed.
+  stockId      String?
+  stockTicker  String?
+  commentId    String?
+  actorId      String?
+  actorName    String?
+  preview      String?
+  reactionType ReactionType?
+
+  readAt       DateTime?
+  emailedAt    DateTime?        // null = not yet included in a digest
+  createdAt    DateTime         @default(now())
+
+  user         User             @relation("UserNotifications", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt])
+  @@index([userId, createdAt])
+  @@index([emailedAt])
+}
+
+model ModLog {
+  id        String   @id @default(cuid())
+  adminId   String
+  action    String   // "delete_comment" | "ban_user_commenting"
+  targetId  String   // commentId or userId
+  reason    String?
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+// Phase 4: signed realized P&L per sell, bucketed into the week the
+// sell happened in (Sunday 00:00 UTC). The weekly traders board sums
+// these by userId where weekStart === current week. Rows live forever
+// — boards filter by weekStart, never delete.
+model RealizedPnl {
+  id          String   @id @default(cuid())
+  userId      String
+  stockId     String
+  // Signed cents. Positive = profit, negative = loss.
+  amountCents BigInt
+  // Sunday 00:00 UTC of the week this sell happened in.
+  weekStart   DateTime
+  createdAt   DateTime @default(now())
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  stock Stock @relation(fields: [stockId], references: [id], onDelete: Cascade)
+
+  @@index([userId, weekStart])
+  @@index([weekStart])
+}
+
+// Phase 4: rolling per-stock per-hour trade aggregates. Powers
+// `trending` and `top_stocks_weekly` without scanning the trade
+// audit log. Updated from the trade transaction; pruned by
+// `trade-window-cleanup` after 8 days.
+model StockTradeWindow {
+  id            String   @id @default(cuid())
+  stockId       String
+  // The hour the trade happened in, truncated to the top of the
+  // hour, UTC (e.g. 2026-04-29T17:00:00Z).
+  hourBucket    DateTime
+  // Sum of |buyCash| + |sellCash| in this hour for this stock,
+  // in cents. Buys and sells both contribute positively — the
+  // signal is "money moving through this stock", not direction.
+  cashFlowCents BigInt   @default(0)
+  tradeCount    Int      @default(0)
+
+  stock Stock @relation(fields: [stockId], references: [id], onDelete: Cascade)
+
+  @@unique([stockId, hourBucket])
+  @@index([hourBucket])
+  @@index([stockId, hourBucket])
+}
+
+// Phase 4: archive of weekly leaderboards. Live boards always
+// compute against current data; this table is pure history so a
+// past week stays viewable forever even after `RealizedPnl` /
+// `StockTradeWindow` rows roll off or schemas change.
+model WeeklyLeaderboardSnapshot {
+  id        String              @id @default(cuid())
+  // Sunday 00:00 UTC of the week being snapshotted.
+  weekStart DateTime
+  // Following Sunday 00:00 UTC. Stored explicitly so ranges are
+  // self-describing for any consumer reading the JSON.
+  weekEnd   DateTime
+  category  LeaderboardCategory
+  // JSON array of { userId?, stockId?, name, value (string-encoded
+  // BigInt OR number), rank }. Schema is per-category and lives in
+  // the leaderboards service; the column is opaque JSON so we can
+  // evolve entry shapes without a migration.
+  entries   Json
+  createdAt DateTime            @default(now())
+
+  @@unique([weekStart, category])
+  @@index([category, weekStart])
+}
+
+// Phase 4 follow-up: per-user net worth captured at the start of
+// each week. Powers the weekly traders board's "money gained this
+// week" ranking (currentNetWorth - snapshot). Captured lazily on
+// first read of the weekly board for any user without a snapshot
+// yet, so the table fills in on demand without a coordinated
+// migration. Future: also captured by the weekly-reset cron at
+// Sunday 00:00 UTC for everyone, giving consistent baselines.
+model UserNetWorthSnapshot {
+  id            String   @id @default(cuid())
+  userId        String
+  // Sunday 00:00 UTC — same boundary the time-buckets helper uses
+  // everywhere else. Composite unique with userId so we never have
+  // two snapshots for the same user-week.
+  weekStart     DateTime
+  netWorthCents BigInt
+  createdAt     DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, weekStart])
+  @@index([weekStart])
+}
+
+// Phase 4 follow-up: per-user binary like on a stock. The
+// Stock.likeCount denorm is incremented/decremented in the same
+// transaction that creates/deletes the row so reads never need a
+// COUNT(*). Unique constraint enforces "one like per user per
+// stock"; toggling re-creates the row.
+model StockLike {
+  id        String   @id @default(cuid())
+  userId    String
+  stockId   String
+  createdAt DateTime @default(now())
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  stock Stock @relation(fields: [stockId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, stockId])
+  @@index([stockId])
+  @@index([userId])
+}
+
+// Phase 4 follow-up: one row per (user, stock) representing a
+// distinct viewer. Subsequent visits update lastViewedAt — the
+// row count IS the unique-viewer count, kept in sync with the
+// Stock.viewerCount denorm. Deliberately NOT every-click-counts:
+// the user-facing "views" number is "how many distinct accounts
+// have looked at this", not "how many page loads".
+model StockView {
+  id            String   @id @default(cuid())
+  userId        String
+  stockId       String
+  lastViewedAt  DateTime @default(now())
+  createdAt     DateTime @default(now())
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  stock Stock @relation(fields: [stockId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, stockId])
+  @@index([stockId])
+  @@index([userId])
+}
+
+// Pre-launch waitlist. Disjoint from User: nobody on this list has
+// a Clerk identity yet — we only have an email and a referral graph.
+// `joinPosition` is 0-indexed at insert time; the displayed position
+// in the UI is `max(1, joinPosition + 1 - positionBumps)` so each
+// successful referral pulls the user up the list. Bumps don't move
+// other rows — collisions are fine because the position is a
+// psychological number, not a real queue.
+model WaitlistEntry {
+  id              String   @id @default(cuid())
+  email           String   @unique
+  // 8-char URL-safe code that shows up in /w/[code]. Distinct
+  // namespace from User.referralCode — the post-launch in-app
+  // referral system uses /r/[code] and pays out money; this one
+  // only moves you up the waitlist.
+  referralCode    String   @unique
+  // The OTHER entry's referralCode that brought this person in.
+  // Not a foreign key: we want to retain the breadcrumb even if
+  // the referrer's row is later deleted for any reason.
+  referredByCode  String?
+  // 0-indexed signup position, captured at insert time. Together
+  // with positionBumps it produces the displayed number.
+  joinPosition    Int
+  // Cumulative bumps from successful referrals. Each successful
+  // referral applies BUMP_AMOUNT (default 10) here.
+  positionBumps   Int      @default(0)
+  // How many of THIS entry's referrals actually completed signup
+  // — surfaced in the UI ("3 friends have joined through your
+  // link") and used for abuse review.
+  referralCount   Int      @default(0)
+  // Already added to the Resend audience? Set to true once both
+  // the audience-add and welcome-email send succeed; the retry
+  // job picks up rows that are still false.
+  syncedToResend  Boolean  @default(false)
+  // SHA-256 of (ip + salt). Used to flag self-referral attempts
+  // (same IP hash + same referredByCode) for admin review. Never
+  // reverses to an IP — if you need IP forensics, ask the proxy.
+  ipHash          String?
+  userAgent       String?
+  createdAt       DateTime @default(now())
+
+  @@index([referralCode])
+  @@index([referredByCode])
+  @@index([createdAt])
+  @@index([syncedToResend])
 }

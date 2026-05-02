@@ -8,6 +8,8 @@ import { NextResponse } from 'next/server';
 const publishableKey = process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY ?? '';
 const isRealClerkKey = /^pk_(test|live)_[A-Za-z0-9]+$/.test(publishableKey);
 
+// Phase 2.5 v2: /sign-up is now a real first-class page (the guest-upgrade
+// flow). The earlier redirect-to-/ shim has been removed.
 export default isRealClerkKey ? clerkMiddleware() : () => NextResponse.next();
 
 export const config = {

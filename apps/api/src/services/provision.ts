@@ -3,43 +3,74 @@ import type { User } from '@stockwars/db';
 import type { FastifyBaseLogger } from 'fastify';
 import { env } from '../config.js';
 import { getClerkClient } from '../lib/clerk.js';
-import { generateReferralCode, isGuestEmail } from '../lib/codes.js';
+import { generateUniqueReferralCode, isGuestEmail } from '../lib/codes.js';
 import { prisma } from '../lib/prisma.js';
 import { applyBalanceChange } from './balance.js';
 
-async function uniqueReferralCode(): Promise<string> {
-  for (let i = 0; i < 8; i++) {
-    const code = generateReferralCode();
-    const taken = await prisma.user.findUnique({ where: { referralCode: code } });
-    if (!taken) return code;
-  }
-  // Vanishingly unlikely; bump length so the next attempt definitely succeeds.
-  return generateReferralCode(10);
-}
-
 /**
- * Lazy user provisioning: create the Postgres User row the first time we see
- * a Clerk session whose clerkId isn't yet in our DB. Replaces the webhook-
- * driven provisioning we used to do — no public tunnel needed for local dev,
- * no race window between "Clerk created the user" and "webhook landed."
+ * Lazy user provisioning: ensure a Postgres `User` row exists for the Clerk
+ * session, creating or reclaiming as needed.
  *
- * Idempotent: concurrent calls for the same clerkId converge on a single row
- * and a single SIGNUP_BONUS Transaction (guarded by externalRef
- * `clerk:user.created:<clerkId>`).
+ * Three branches inside the transaction:
+ *
+ *   1. **Found by clerkId** → return it (the common steady-state path).
+ *   2. **Found by email on a stale row** → reclaim it by reassigning the new
+ *      `clerkId`. This handles the "user signed up, deleted, signed up again
+ *      with the same email" case. The same Postgres row is reused so trade
+ *      history + holdings + balance carry forward, the row is un-soft-deleted
+ *      (`isDeleted = false`, `isBanned = false`), and we DO NOT pay the
+ *      signup bonus a second time. Without this branch a unique-constraint
+ *      violation on the email column would 500 every authenticated request.
+ *   3. **Neither** → fresh insert + signup bonus.
+ *
+ * Idempotency: the SIGNUP_BONUS still uses externalRef
+ * `clerk:user.created:<clerkId>`, so concurrent first-touch requests for the
+ * same Clerk session converge on a single bonus.
+ *
+ * Phase 2.6.1 fix: replaces the previous `upsert` that crashed on email
+ * collision when an orphaned row from the pre-Phase-2.6 era held the email.
  */
+/**
+ * Result shape: callers (notably the auth middleware) want to know
+ * whether THIS request was the one that materialized the row, vs
+ * just looking up an existing one. The flag drives the auto-merge
+ * branch — we only attempt a guest-data merge on the first
+ * authenticated request post-signup.
+ */
+export type ProvisionResult = { user: User; justCreated: boolean } | null;
+
 export async function provisionUserFromClerk(
   clerkId: string,
   logger?: FastifyBaseLogger,
-): Promise<User | null> {
+): Promise<ProvisionResult> {
   const existing = await prisma.user.findUnique({ where: { clerkId } });
-  if (existing) return existing;
+  if (existing) return { user: existing, justCreated: false };
 
   const clerk = getClerkClient();
-  let clerkUser: Awaited<ReturnType<typeof clerk.users.getUser>>;
-  try {
-    clerkUser = await clerk.users.getUser(clerkId);
-  } catch (err) {
-    logger?.warn({ err, clerkId }, 'failed to fetch Clerk user for lazy provisioning');
+  let clerkUser: Awaited<ReturnType<typeof clerk.users.getUser>> | undefined;
+  // Bounded retry to absorb Clerk's eventual-consistency window: on a
+  // fresh signup, the JWT verifies (the session is real) but
+  // `clerk.users.getUser(<id>)` can return 404 for a beat or two
+  // before the user record is queryable through the management API.
+  // Without the retry, the very first authed request after signup
+  // 500s with `provisioning_failed`, the frontend renders "Could
+  // not load your account", and a hard refresh fixes it because
+  // by then the read API is consistent. ~600ms total wait window;
+  // anything longer than that is a real failure.
+  const FETCH_DELAYS_MS = [0, 200, 400];
+  let lastErr: unknown = null;
+  for (const delay of FETCH_DELAYS_MS) {
+    if (delay > 0) await new Promise((r) => setTimeout(r, delay));
+    try {
+      clerkUser = await clerk.users.getUser(clerkId);
+      lastErr = null;
+      break;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  if (lastErr || !clerkUser) {
+    logger?.warn({ err: lastErr, clerkId }, 'failed to fetch Clerk user for lazy provisioning');
     return null;
   }
 
@@ -47,9 +78,9 @@ export async function provisionUserFromClerk(
     clerkUser.primaryEmailAddress?.emailAddress ??
     clerkUser.emailAddresses[0]?.emailAddress ??
     null;
-  const username = clerkUser.username ?? `user_${clerkId.slice(-8)}`;
+  const desiredUsername = clerkUser.username ?? `user_${clerkId.slice(-8)}`;
   const isGuest = isGuestEmail(email, env.GUEST_EMAIL_DOMAIN);
-  const referralCode = await uniqueReferralCode();
+  const referralCode = await generateUniqueReferralCode(prisma);
   const referredByCode = (clerkUser.unsafeMetadata as { referredByCode?: string } | undefined)
     ?.referredByCode;
   const referrer = referredByCode
@@ -59,13 +90,50 @@ export async function provisionUserFromClerk(
   const externalRef = `clerk:user.created:${clerkId}`;
   const now = new Date();
 
+  // Tracks whether the fresh-insert branch fired. Surfaced through
+  // the return value so the auth middleware can decide whether
+  // post-provision side effects (auto-merge of orphaned guest data)
+  // should run for this request.
+  let justCreated = false;
   await prisma.$transaction(async (tx) => {
-    await tx.user.upsert({
-      where: { clerkId },
-      update: {},
-      create: {
+    // 1. Race-safe re-check inside the transaction.
+    const byClerkId = await tx.user.findUnique({ where: { clerkId } });
+    if (byClerkId) return;
+
+    // 2. Reclaim a stale row by email if one exists. This is the case that
+    // was 500-ing — the same email lived on an old row whose Clerk identity
+    // is gone. Reassign clerkId, refresh username (handling collisions), and
+    // un-soft-delete. The row keeps its cashBalance, trade history, and
+    // referral graph — we explicitly do NOT pay the signup bonus again.
+    if (email) {
+      const staleByEmail = await tx.user.findUnique({ where: { email } });
+      if (staleByEmail) {
+        const usernameToWrite = await safeUsernameForRow(tx, desiredUsername, staleByEmail.id);
+        await tx.user.update({
+          where: { id: staleByEmail.id },
+          data: {
+            clerkId,
+            username: usernameToWrite,
+            accountClaimedAt: staleByEmail.accountClaimedAt ?? (isGuest ? null : now),
+            firstSessionAt: staleByEmail.firstSessionAt ?? now,
+            lastSessionAt: now,
+            isDeleted: false,
+            isBanned: false,
+            banReason: null,
+          },
+        });
+        return;
+      }
+    }
+
+    // 3. Fresh insert. Username may also collide with an unrelated row
+    // (rare — only when Clerk + Postgres independently picked the same
+    // suffix), so resolve here too.
+    const usernameToWrite = await safeUsernameForRow(tx, desiredUsername, null);
+    await tx.user.create({
+      data: {
         clerkId,
-        username,
+        username: usernameToWrite,
         email,
         cashBalance: 0n,
         referralCode,
@@ -86,15 +154,44 @@ export async function provisionUserFromClerk(
       },
       tx,
     );
+    justCreated = true;
   });
 
-  return prisma.user.findUnique({ where: { clerkId } });
+  const finalUser = await prisma.user.findUnique({ where: { clerkId } });
+  if (!finalUser) return null;
+  return { user: finalUser, justCreated };
+}
+
+/**
+ * Resolve a username that won't collide with another row's username. If the
+ * desired username is taken by a different user, suffix it with the row id's
+ * tail (or `clerkId` tail when creating fresh — caller passes `ownRowId =
+ * null`). Cuids are unique, so the suffix can never collide.
+ */
+async function safeUsernameForRow(
+  tx: Parameters<Parameters<typeof prisma.$transaction>[0]>[0],
+  desired: string,
+  ownRowId: string | null,
+): Promise<string> {
+  const taken = await tx.user.findUnique({ where: { username: desired } });
+  if (!taken || taken.id === ownRowId) return desired;
+  // Append a 6-char tail of the row's id (or the desired name if we don't
+  // have one yet) to disambiguate. Lowercased to match the existing
+  // username convention.
+  const suffix = (ownRowId ?? desired).slice(-6).toLowerCase();
+  return `${desired}_${suffix}`.toLowerCase();
 }
 
 /**
  * Pull current username/email from Clerk and reflect them in the User row.
  * Called by /api/me/sync-from-clerk after a user adds an email or otherwise
  * mutates their Clerk identity client-side.
+ *
+ * Phase 2.5.4 Fix 1 (kept through the 2.6 reset): usernames are only written
+ * when they actually changed AND don't collide with a different Postgres row.
+ * Without that guard, a stale Clerk username pulled during sync would 500 with
+ * `Unique constraint failed on (username)`. Email + accountClaimedAt remain
+ * authoritative.
  */
 export async function syncUserFromClerk(user: User): Promise<User> {
   if (!user.clerkId) return user;
@@ -105,15 +202,26 @@ export async function syncUserFromClerk(user: User): Promise<User> {
     clerkUser.primaryEmailAddress?.emailAddress ??
     clerkUser.emailAddresses[0]?.emailAddress ??
     null;
-  const username = clerkUser.username ?? user.username;
+  const clerkUsername = clerkUser.username ?? user.username;
   const isGuest = isGuestEmail(email, env.GUEST_EMAIL_DOMAIN);
   const becameClaimed = !user.accountClaimedAt && Boolean(email) && !isGuest;
+
+  let usernameToWrite: string | undefined;
+  if (clerkUsername !== user.username) {
+    // Only attempt the write if no OTHER user has the username already.
+    // Without this guard a Postgres unique-constraint failure here would
+    // poison the surrounding finalize transaction.
+    const collision = await prisma.user.findUnique({ where: { username: clerkUsername } });
+    if (!collision || collision.id === user.id) {
+      usernameToWrite = clerkUsername;
+    }
+  }
 
   return prisma.user.update({
     where: { id: user.id },
     data: {
       email: email ?? user.email,
-      username,
+      ...(usernameToWrite ? { username: usernameToWrite } : {}),
       ...(becameClaimed ? { accountClaimedAt: new Date() } : {}),
     },
   });

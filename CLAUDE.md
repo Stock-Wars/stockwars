@@ -166,6 +166,14 @@ When the user mutates their Clerk identity (adds an email, changes username), th
 
 Webhooks may be added back as a polish item in a later phase (Phase 7.5) once a stable production URL exists. The lazy provisioning will remain as a fallback. Both paths must use the same `externalRef` format for idempotency.
 
+### Clerk dashboard settings — what's enforced in code, not in the dashboard
+
+The Clerk plan we're on does NOT expose a configurable toggle for which actions require step-up reverification (`Configure → Restrictions` is missing the relevant control — searched dashboard via the command palette, no result). As a result, **username changes need their reverification flow handled in code, not in dashboard config.**
+
+The settings page wraps `user.update({ username })` with Clerk's `useReverification()` hook. When Clerk's session policy demands a fresh credential check, the hook intercepts the error, displays Clerk's verification modal, and retries the update on success. If the dashboard ever exposes the toggle on a higher plan, drop the wrapper — but until then this is the canonical fix, not a fallback.
+
+Code lives in `apps/web/src/components/settings-shell.tsx`.
+
 ## Balance changes: single source of truth
 
 ALL changes to a user's `cashBalance` go through `applyBalanceChange()` in `apps/api/src/services/balance.ts`. This is non-negotiable.

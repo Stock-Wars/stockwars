@@ -56,3 +56,26 @@
     @apply font-display;
   }
 }
+
+/* Phase 2.6.2 Fixes 2 + 3: dark-themed scrollbar for the bounded
+   recent-trades + top-holders containers. Slim and subtle so it doesn't
+   pull the eye away from the data inside. Falls back to the default
+   scrollbar in browsers that don't support these pseudo-elements
+   (Firefox uses `scrollbar-width` / `scrollbar-color` instead). */
+.stockwars-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: hsl(var(--border)) transparent;
+}
+.stockwars-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+.stockwars-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.stockwars-scroll::-webkit-scrollbar-thumb {
+  background: hsl(var(--border));
+  border-radius: 3px;
+}
+.stockwars-scroll::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--muted-foreground));
+}

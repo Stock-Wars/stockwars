@@ -1,6 +1,7 @@
 'use client';
 
 import { Button } from '@/components/ui/button';
+import { siteOrigin } from '@/lib/site-origin';
 import { useAuthedApi } from '@/lib/use-authed-api';
 import { SignOutButton } from '@clerk/nextjs';
 import { ApiError, type MeResponse, formatDollars } from '@stockwars/api-client';
@@ -31,7 +32,9 @@ export function ProfileShell() {
   if (error) return <p className="container py-12 text-brand-down">{error}</p>;
   if (!me) return <p className="container py-12 text-brand-textSecondary">Loading…</p>;
 
-  const referralUrl = `https://stockwars.app/r/${me.referralCode}`;
+  // Build from runtime origin so dev links resolve to localhost:3000
+  // and prod links to https://stockwars.app — same code, no env check.
+  const referralUrl = `${siteOrigin()}/r/${me.referralCode}`;
 
   async function copyReferral() {
     try {
@@ -84,8 +87,11 @@ export function ProfileShell() {
               View public profile
             </Link>
           </div>
-          <div className="mt-4 font-mono text-xs text-brand-textSecondary">
-            {me.referralCount} referrals
+          <div className="mt-4 flex items-center justify-between font-mono text-xs text-brand-textSecondary">
+            <span>{me.referralCount} referrals</span>
+            <Link href="/refer" className="hover:text-brand-lime">
+              Manage referrals →
+            </Link>
           </div>
         </div>
       </div>

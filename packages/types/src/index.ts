@@ -96,7 +96,8 @@ export const StockSchema = z.object({
   creatorId: z.string(),
   cashIn: BigIntCents,
   sharesOut: BigIntCents,
-  allTimeHighCents: BigIntCents,
+  // High-water mark of cashIn — ATH price is derived from this on read.
+  maxCashInCents: BigIntCents,
   volume24hCents: BigIntCents,
   holderCount: z.number().int(),
   status: StockStatusSchema,
@@ -112,7 +113,9 @@ export const HoldingSchema = z.object({
   userId: z.string(),
   stockId: z.string(),
   shares: BigIntCents,
-  avgBuyPriceCents: BigIntCents,
+  // Cumulative cash spent on currently-held shares (excludes fees). Avg cost
+  // derives at display time as totalCashSpentCents / shares.
+  totalCashSpentCents: BigIntCents,
   createdAt: z.date(),
   updatedAt: z.date(),
 });
@@ -151,3 +154,26 @@ export const TradeInput = z.object({
     .transform((v) => (typeof v === 'bigint' ? v : BigInt(v))),
 });
 export type TradeInput = z.infer<typeof TradeInput>;
+
+// Phase 4: leaderboard archive categories. Live boards never use
+// this enum (live = always-current, computed); it's the
+// classification key on `WeeklyLeaderboardSnapshot`.
+export const LeaderboardCategorySchema = z.enum([
+  'TOP_TRADERS_WEEKLY',
+  'TOP_CREATORS_WEEKLY',
+  'TOP_STOCKS_WEEKLY',
+]);
+export type LeaderboardCategory = z.infer<typeof LeaderboardCategorySchema>;
+
+export const LeaderboardPeriodSchema = z.enum(['all_time', 'weekly']);
+export type LeaderboardPeriod = z.infer<typeof LeaderboardPeriodSchema>;
+
+export const DiscoveryFilterSchema = z.enum([
+  'trending',
+  'top_gainers_24h',
+  'top_losers_24h',
+  'most_expensive',
+  'newly_listed',
+  'listed',
+]);
+export type DiscoveryFilter = z.infer<typeof DiscoveryFilterSchema>;

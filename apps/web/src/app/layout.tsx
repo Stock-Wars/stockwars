@@ -1,3 +1,4 @@
+import { stockWarsLocalization } from '@/lib/clerk-localization';
 import { ClerkProvider } from '@clerk/nextjs';
 import type { Metadata } from 'next';
 import { Inter, JetBrains_Mono, Space_Grotesk } from 'next/font/google';
@@ -29,9 +30,39 @@ const mono = JetBrains_Mono({
   display: 'swap',
 });
 
+// `metadataBase` makes every relative metadata URL (canonical,
+// openGraph.url, openGraph.images, etc.) resolve against the right
+// origin per environment — the same render produces localhost URLs
+// in dev and stockwars.app URLs in prod. Without this, Next emits a
+// dev-time warning and SSR-rendered link previews can ship the
+// wrong host.
+const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3000';
+
 export const metadata: Metadata = {
-  title: 'Stock Wars — Trade stocks of anything',
+  metadataBase: new URL(APP_URL),
+  title: {
+    default: 'Stock Wars — Trade stocks of anything',
+    template: '%s · Stock Wars',
+  },
   description: 'Create stocks of memes, friends, inside jokes. Trade them. Top the leaderboard.',
+  applicationName: 'Stock Wars',
+  // Default OG card for any route that doesn't set its own — the
+  // colocated `app/opengraph-image.tsx` (Stock Wars wordmark) auto-
+  // wires here via Next 14 file convention. Routes that need a
+  // dynamic per-page OG (e.g. /s/[ticker]) drop their own
+  // `opengraph-image.tsx` sibling, which overrides this default.
+  openGraph: {
+    type: 'website',
+    siteName: 'Stock Wars',
+    title: 'Stock Wars — Trade stocks of anything',
+    description: 'Create stocks of memes, friends, inside jokes. Trade them. Top the leaderboard.',
+    url: '/',
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: 'Stock Wars — Trade stocks of anything',
+    description: 'Create stocks of memes, friends, inside jokes. Trade them. Top the leaderboard.',
+  },
 };
 
 export default function RootLayout({
@@ -44,5 +75,12 @@ export default function RootLayout({
       <body className="min-h-screen bg-background text-foreground">{children}</body>
     </html>
   );
-  return isRealClerkKey ? <ClerkProvider>{html}</ClerkProvider> : html;
+  // Phase 2.6.2 Fix 4: localization is a ClerkProvider-level config, not a
+  // per-component prop — applied here so every hosted Clerk surface picks up
+  // the "Log in" override on the SignUp footer.
+  return isRealClerkKey ? (
+    <ClerkProvider localization={stockWarsLocalization}>{html}</ClerkProvider>
+  ) : (
+    html
+  );
 }

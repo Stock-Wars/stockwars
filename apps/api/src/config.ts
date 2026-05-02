@@ -22,6 +22,20 @@ const EnvSchema = z.object({
     .union([z.boolean(), z.string()])
     .default(false)
     .transform((v) => v === true || v === 'true' || v === '1'),
+  // Waitlist (pre-launch). Resend handles audience + welcome-email
+  // delivery. When the key is missing in dev we log payloads instead
+  // of sending; in production the absence is a hard config error
+  // (caught by the route, not the schema, so prod boots with the
+  // waitlist disabled rather than refusing to start).
+  RESEND_API_KEY: z.string().optional(),
+  RESEND_AUDIENCE_ID: z.string().optional(),
+  // Salt mixed into the SHA-256 of the request IP before storing
+  // ipHash on a WaitlistEntry. Default keeps tests reproducible;
+  // override in any env that holds real signups.
+  WAITLIST_IP_SALT: z.string().default('sw-waitlist-default-salt'),
+  // Sender address for waitlist welcome emails. Domain must be
+  // verified in Resend before this address can send in production.
+  WAITLIST_FROM_EMAIL: z.string().default('Stock Wars <hi@stockwars.app>'),
 });
 
 export type Env = z.infer<typeof EnvSchema>;

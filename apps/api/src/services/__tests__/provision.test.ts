@@ -51,8 +51,10 @@ describe('provisionUserFromClerk', () => {
       })),
     );
 
-    const user = await provisionUserFromClerk(clerkId);
-    expect(user).not.toBeNull();
+    const result = await provisionUserFromClerk(clerkId);
+    expect(result).not.toBeNull();
+    expect(result?.justCreated).toBe(true);
+    const user = result?.user;
     expect(user?.cashBalance).toBe(STARTING_BALANCE_CENTS);
     expect(user?.accountClaimedAt).toBeNull(); // guest email
     expect(user?.referralCode).toMatch(/^[A-Z0-9]{8,10}$/);
@@ -79,8 +81,9 @@ describe('provisionUserFromClerk', () => {
       })),
     );
 
-    const user = await provisionUserFromClerk(clerkId);
-    expect(user?.accountClaimedAt).toBeInstanceOf(Date);
+    const result = await provisionUserFromClerk(clerkId);
+    expect(result?.user.accountClaimedAt).toBeInstanceOf(Date);
+    expect(result?.justCreated).toBe(true);
   });
 
   it('is idempotent: second call returns the same row, no double bonus', async () => {
@@ -99,10 +102,13 @@ describe('provisionUserFromClerk', () => {
 
     const a = await provisionUserFromClerk(clerkId);
     const b = await provisionUserFromClerk(clerkId);
-    expect(a?.id).toBe(b?.id);
+    expect(a?.user.id).toBe(b?.user.id);
+    // First call materializes the row; the second is a steady-state lookup.
+    expect(a?.justCreated).toBe(true);
+    expect(b?.justCreated).toBe(false);
 
     const txs = await prisma.transaction.findMany({
-      where: { userId: a?.id, reason: 'SIGNUP_BONUS' },
+      where: { userId: a?.user.id, reason: 'SIGNUP_BONUS' },
     });
     expect(txs).toHaveLength(1);
 
@@ -157,8 +163,9 @@ describe('syncUserFromClerk', () => {
         unsafeMetadata: {},
       })),
     );
-    const user = await provisionUserFromClerk(clerkId);
-    expect(user?.accountClaimedAt).toBeNull();
+    const result = await provisionUserFromClerk(clerkId);
+    expect(result?.user.accountClaimedAt).toBeNull();
+    const user = result?.user;
 
     const realEmail = `${username}@example.com`;
     setClerkClientForTesting(

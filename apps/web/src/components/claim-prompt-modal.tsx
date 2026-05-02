@@ -2,9 +2,9 @@
 
 import { Button } from '@/components/ui/button';
 import { useAuthedApi } from '@/lib/use-authed-api';
-import { SignInButton } from '@clerk/nextjs';
 import { formatDollars } from '@stockwars/api-client';
 import { X } from 'lucide-react';
+import Link from 'next/link';
 import { useState } from 'react';
 
 type ClaimPromptModalProps = {
@@ -46,7 +46,7 @@ export function ClaimPromptModal({ open, onClose, balanceCents, username }: Clai
           </button>
         </div>
         <p className="mb-4 font-body text-sm text-brand-textSecondary">
-          You came back, {username}! Add an email to keep your portfolio safe across devices.
+          You came back, {username}! Sign up to keep your portfolio safe across devices.
         </p>
         <div className="mb-6 rounded-xl border border-border bg-brand-surface p-4 font-mono text-sm">
           <div className="text-brand-textSecondary">Your balance</div>
@@ -58,9 +58,14 @@ export function ClaimPromptModal({ open, onClose, balanceCents, username }: Clai
           Guest accounts are deleted after 90 days of inactivity.
         </p>
         <div className="flex flex-col gap-2">
-          <SignInButton mode="modal">
-            <Button className="w-full font-display">Continue with email</Button>
-          </SignInButton>
+          {/* Routes to /sign-up, which uses Clerk's hosted form
+              wrapped in GuestAwareClerkShell. The shell sets the
+              signed pending-merge cookie before sign-out so the
+              guest's balance + trades + holdings auto-merge onto
+              the new account post-signup. */}
+          <Link href="/sign-up" onClick={onClose}>
+            <Button className="w-full font-display">Sign up</Button>
+          </Link>
           <Button
             variant="ghost"
             className="w-full font-display text-brand-textSecondary"

@@ -15,13 +15,15 @@ console.log('create-guest:', r.status, body);
 if (r.status !== 200) process.exit(1);
 const clerkId = body.userId;
 
-const user = await provisionUserFromClerk(clerkId);
+const provisioned = await provisionUserFromClerk(clerkId);
+const user = provisioned?.user;
 console.log('provisioned user:', {
   id: user?.id,
   username: user?.username,
   balance: user?.cashBalance?.toString(),
   claimed: user?.accountClaimedAt,
   firstSession: user?.firstSessionAt,
+  justCreated: provisioned?.justCreated,
 });
 
 const tx = await prisma.transaction.findFirst({

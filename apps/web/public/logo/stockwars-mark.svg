@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <g transform="translate(256 256)">
+    <g transform="rotate(-30)">
+      <line x1="0" y1="-180" x2="0" y2="180" stroke="#c6f24e" stroke-width="22" stroke-linecap="round"/>
+      <rect x="-54" y="-120" width="108" height="240" rx="12" fill="#c6f24e"/>
+    </g>
+    <g transform="rotate(30)">
+      <line x1="0" y1="-180" x2="0" y2="-120" stroke="#ff5577" stroke-width="22" stroke-linecap="round"/>
+      <line x1="0" y1="120" x2="0" y2="180" stroke="#ff5577" stroke-width="22" stroke-linecap="round"/>
+      <rect x="-54" y="-120" width="108" height="240" rx="12" fill="none" stroke="#ff5577" stroke-width="22"/>
+    </g>
+  </g>
+</svg>
