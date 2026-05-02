@@ -3,7 +3,7 @@
   "crons": [
     {
       "path": "/api/cron/waitlist-retry",
-      "schedule": "* * * * *"
+      "schedule": "0 9 * * *"
     }
   ]
 }
