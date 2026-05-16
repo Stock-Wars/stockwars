@@ -12,17 +12,9 @@ import {
   TrendingUp,
 } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
-import {
-  ActivityIndicator,
-  FlatList,
-  Pressable,
-  RefreshControl,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { Header } from '../../src/components/Header';
-import { Skeleton } from '../../src/components/Skeleton';
+import { OrbitLoaderScreen } from '../../src/components/OrbitLoader';
 import { useApi } from '../../src/lib/api';
 import { withAlpha } from '../../src/lib/colors';
 import { useNotificationsLive } from '../../src/lib/socket';
@@ -134,6 +126,10 @@ export default function AlertsTab() {
     }));
   }
 
+  if (state.loading && state.items.length === 0) {
+    return <OrbitLoaderScreen />;
+  }
+
   return (
     <View style={styles.root}>
       <Header title="Alerts" />
@@ -150,13 +146,7 @@ export default function AlertsTab() {
           </Pressable>
         ) : null}
       </View>
-      {state.loading && state.items.length === 0 ? (
-        <View style={styles.skeletonBody}>
-          {[0, 1, 2, 3].map((i) => (
-            <Skeleton key={i} width="100%" height={72} radius="md" />
-          ))}
-        </View>
-      ) : state.error && state.items.length === 0 ? (
+      {state.error && state.items.length === 0 ? (
         <View style={styles.center}>
           <Text style={styles.errorText}>{state.error}</Text>
           <Pressable onPress={() => void load('initial')} style={styles.retryBtn}>
@@ -326,8 +316,6 @@ const styles = StyleSheet.create({
   markAllText: { fontFamily: 'Menlo', fontSize: 11, color: colors.textPrimary, letterSpacing: 0.6 },
 
   listContent: { paddingHorizontal: spacing.lg, paddingBottom: spacing['2xl'] },
-
-  skeletonBody: { padding: spacing.lg, gap: spacing.sm },
 
   row: {
     flexDirection: 'row',

@@ -19,8 +19,8 @@ import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } 
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Avatar } from '../../src/components/Avatar';
 import { MonthlyStocksBar } from '../../src/components/MonthlyStocksBar';
+import { OrbitLoaderScreen } from '../../src/components/OrbitLoader';
 import { ProfileStatsRow } from '../../src/components/ProfileStatsRow';
-import { Skeleton } from '../../src/components/Skeleton';
 import { useApi } from '../../src/lib/api';
 import { withAlpha } from '../../src/lib/colors';
 import { useSession } from '../../src/lib/session';
@@ -108,18 +108,7 @@ export default function ProfileScreen() {
   }
 
   if (state.kind === 'loading' || (state.kind === 'ready' && !publicProfile && publicLoading)) {
-    return (
-      <View style={[styles.root, { paddingTop: insets.top }]}>
-        <Stack.Screen options={{ headerShown: false }} />
-        <TopChrome onBack={() => router.back()} />
-        <View style={styles.skeletonBody}>
-          <Skeleton width="100%" height={120} radius="lg" />
-          <Skeleton width="100%" height={120} radius="lg" />
-          <Skeleton width="100%" height={64} radius="md" />
-          <Skeleton width="100%" height={140} radius="md" />
-        </View>
-      </View>
-    );
+    return <OrbitLoaderScreen />;
   }
 
   if (state.kind === 'error' || state.kind === 'unauthed') {
@@ -395,7 +384,6 @@ const styles = StyleSheet.create({
   chromeBtn: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
   chromeTitle: { color: colors.textPrimary, fontSize: 17, fontWeight: '700' },
 
-  skeletonBody: { padding: spacing.lg, gap: spacing.lg },
   errorBody: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.lg },
   errorTitle: { color: colors.textPrimary, fontSize: 18, fontWeight: '700' },
   retryBtn: {

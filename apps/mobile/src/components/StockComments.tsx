@@ -6,11 +6,12 @@ import {
   type ReactionChangedEvent,
 } from '@stockwars/api-client';
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useApi } from '../lib/api';
 import { withAlpha } from '../lib/colors';
 import { useStockComments } from '../lib/socket';
 import { colors, radius, spacing } from '../lib/theme';
+import { OrbitLoaderMini } from './OrbitLoader';
 
 type Props = {
   stockId: string;
@@ -113,17 +114,15 @@ export function StockComments({ stockId }: Props) {
             pressed ? styles.postBtnPressed : null,
           ]}
         >
-          {posting ? (
-            <ActivityIndicator color={colors.background} size="small" />
-          ) : (
-            <Text style={styles.postBtnText}>Post</Text>
-          )}
+          {posting ? <OrbitLoaderMini /> : <Text style={styles.postBtnText}>Post</Text>}
         </Pressable>
       </View>
       {error ? <Text style={styles.error}>{error}</Text> : null}
 
       {loading ? (
-        <ActivityIndicator color={colors.primary} style={{ marginTop: spacing.lg }} />
+        <View style={{ marginTop: spacing.lg, alignItems: 'center' }}>
+          <OrbitLoaderMini />
+        </View>
       ) : comments.length === 0 ? (
         <Text style={styles.empty}>Be the first to comment.</Text>
       ) : (

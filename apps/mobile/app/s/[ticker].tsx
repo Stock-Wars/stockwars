@@ -9,18 +9,10 @@ import { listingProgressPct, priceCentiCents } from '@stockwars/config';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { ChevronLeft, Eye, Flame } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
-import {
-  ActivityIndicator,
-  Dimensions,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { Dimensions, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ChangeBadge } from '../../src/components/ChangeBadge';
-import { Skeleton } from '../../src/components/Skeleton';
+import { OrbitLoaderScreen } from '../../src/components/OrbitLoader';
 import { Sparkline } from '../../src/components/Sparkline';
 import { StockComments } from '../../src/components/StockComments';
 import { StockImage, stockNameColor } from '../../src/components/StockImage';
@@ -119,15 +111,7 @@ export default function StockDetailScreen() {
     return (
       <View style={[styles.root, { paddingTop: insets.top }]}>
         <Stack.Screen options={{ headerShown: false }} />
-        <TopChrome ticker={ticker ?? ''} onBack={() => router.back()} />
-        <ScrollView contentContainerStyle={styles.scroll}>
-          <View style={{ gap: spacing.lg }}>
-            <Skeleton width="100%" height={80} radius="lg" />
-            <Skeleton width="100%" height={140} radius="lg" />
-            <Skeleton width="100%" height={260} radius="lg" />
-            <Skeleton width="100%" height={120} radius="lg" />
-          </View>
-        </ScrollView>
+        <OrbitLoaderScreen />
       </View>
     );
   }

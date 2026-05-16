@@ -3,7 +3,7 @@ import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { Header } from '../../src/components/Header';
-import { Skeleton } from '../../src/components/Skeleton';
+import { OrbitLoaderScreen } from '../../src/components/OrbitLoader';
 import { StockImage } from '../../src/components/StockImage';
 import { withAlpha } from '../../src/lib/colors';
 import { useSession } from '../../src/lib/session';
@@ -33,19 +33,7 @@ export default function PortfolioTab() {
   }
 
   if (state.kind === 'loading') {
-    return (
-      <View style={styles.root}>
-        <Header title="Portfolio" />
-        <View style={styles.skeletonBody}>
-          <Skeleton width="100%" height={130} radius="lg" />
-          <View style={{ gap: spacing.sm }}>
-            {[0, 1, 2].map((i) => (
-              <Skeleton key={i} width="100%" height={64} radius="md" />
-            ))}
-          </View>
-        </View>
-      </View>
-    );
+    return <OrbitLoaderScreen />;
   }
   if (state.kind === 'error') {
     return (
@@ -188,7 +176,6 @@ const styles = StyleSheet.create({
     paddingTop: spacing.lg,
     paddingBottom: spacing['2xl'],
   },
-  skeletonBody: { padding: spacing.lg, gap: spacing.lg },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.lg },
   errorText: { color: colors.textSecondary },
   retryBtn: {

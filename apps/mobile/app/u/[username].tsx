@@ -12,8 +12,8 @@ import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'r
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Avatar } from '../../src/components/Avatar';
 import { MonthlyStocksBar } from '../../src/components/MonthlyStocksBar';
+import { OrbitLoaderScreen } from '../../src/components/OrbitLoader';
 import { ProfileStatsRow } from '../../src/components/ProfileStatsRow';
-import { Skeleton } from '../../src/components/Skeleton';
 import { withAlpha } from '../../src/lib/colors';
 import { colors, radius, spacing } from '../../src/lib/theme';
 import { usePublicProfile } from '../../src/lib/use-public-profile';
@@ -47,21 +47,7 @@ export default function PublicProfileScreen() {
   }
 
   if (state.kind === 'loading') {
-    return (
-      <View style={[styles.root, { paddingTop: insets.top }]}>
-        <Stack.Screen options={{ headerShown: false }} />
-        <TopChrome onBack={() => router.back()} subtitle={username ? `@${username}` : null} />
-        <ScrollView contentContainerStyle={styles.scroll}>
-          <Skeleton width="100%" height={120} radius="lg" />
-          <Skeleton width="100%" height={140} radius="lg" />
-          <Skeleton width="100%" height={64} radius="md" />
-          <View style={{ flexDirection: 'row', gap: spacing.md }}>
-            <Skeleton width="48%" height={120} radius="md" />
-            <Skeleton width="48%" height={120} radius="md" />
-          </View>
-        </ScrollView>
-      </View>
-    );
+    return <OrbitLoaderScreen />;
   }
 
   if (state.kind === 'not_found' || state.kind === 'error') {

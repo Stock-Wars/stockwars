@@ -1,5 +1,6 @@
-import { ActivityIndicator, Pressable, StyleSheet, Text, type ViewStyle } from 'react-native';
+import { Pressable, StyleSheet, Text, type ViewStyle } from 'react-native';
 import { colors, radius, spacing } from '../lib/theme';
+import { OrbitLoaderMini } from './OrbitLoader';
 
 type Variant = 'primary' | 'secondary' | 'ghost' | 'danger';
 
@@ -29,7 +30,7 @@ export function Button({ label, onPress, variant = 'primary', loading, disabled,
       accessibilityState={{ disabled: isDisabled, busy: loading }}
     >
       {loading ? (
-        <ActivityIndicator color={variant === 'primary' ? colors.background : colors.primary} />
+        <OrbitLoaderMini />
       ) : (
         <Text style={[styles.label, variantLabel[variant]]}>{label}</Text>
       )}

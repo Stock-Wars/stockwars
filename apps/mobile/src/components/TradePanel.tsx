@@ -9,10 +9,11 @@ import {
 } from '@stockwars/api-client';
 import { TRADING_FEE_PCT, cashForBuyShares, cashForShares, sharesForCash } from '@stockwars/config';
 import { useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useApi } from '../lib/api';
 import { withAlpha } from '../lib/colors';
 import { colors, radius, spacing } from '../lib/theme';
+import { OrbitLoaderMini } from './OrbitLoader';
 import { Segmented } from './Segmented';
 
 const FEE_BPS = BigInt(Math.round(TRADING_FEE_PCT * 10_000));
@@ -307,7 +308,7 @@ export function TradePanel({ detail, cashBalanceCents, onTraded }: Props) {
         ]}
       >
         {busy ? (
-          <ActivityIndicator color={colors.background} />
+          <OrbitLoaderMini />
         ) : (
           <Text style={styles.ctaText}>
             {side === 'buy' ? `Buy $${detail.stock.ticker}` : `Sell $${detail.stock.ticker}`}

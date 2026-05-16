@@ -3,7 +3,6 @@ import { STOCK_CREATION_COST_CENTS } from '@stockwars/config';
 import { useRouter } from 'expo-router';
 import { useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -14,6 +13,7 @@ import {
   View,
 } from 'react-native';
 import { Header } from '../../src/components/Header';
+import { OrbitLoaderMini } from '../../src/components/OrbitLoader';
 import { StockImage } from '../../src/components/StockImage';
 import { useApi } from '../../src/lib/api';
 import { withAlpha } from '../../src/lib/colors';
@@ -181,11 +181,7 @@ export default function CreateTab() {
               pressed && ready ? styles.ctaPressed : null,
             ]}
           >
-            {busy ? (
-              <ActivityIndicator color={colors.background} />
-            ) : (
-              <Text style={styles.ctaText}>Create stock — {fee}</Text>
-            )}
+            {busy ? <OrbitLoaderMini /> : <Text style={styles.ctaText}>Create stock — {fee}</Text>}
           </Pressable>
 
           {error ? <Text style={styles.error}>{error}</Text> : null}

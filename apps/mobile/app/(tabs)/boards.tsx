@@ -8,20 +8,12 @@ import {
 } from '@stockwars/api-client';
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
-import {
-  ActivityIndicator,
-  FlatList,
-  Pressable,
-  RefreshControl,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { Avatar } from '../../src/components/Avatar';
 import { ChangeBadge } from '../../src/components/ChangeBadge';
 import { Header } from '../../src/components/Header';
+import { OrbitLoaderMini, OrbitLoaderScreen } from '../../src/components/OrbitLoader';
 import { Segmented } from '../../src/components/Segmented';
-import { Skeleton } from '../../src/components/Skeleton';
 import { withAlpha } from '../../src/lib/colors';
 import { colors, radius, spacing } from '../../src/lib/theme';
 import { type LeaderboardTab, useLeaderboard } from '../../src/lib/use-leaderboard';
@@ -198,13 +190,7 @@ function BoardList<R>({
   renderRow: (row: R) => React.ReactNode;
 }) {
   if (state.loading && state.rows.length === 0) {
-    return (
-      <View style={styles.skeletonBody}>
-        {[0, 1, 2, 3, 4].map((i) => (
-          <Skeleton key={i} width="100%" height={56} radius="md" />
-        ))}
-      </View>
-    );
+    return <OrbitLoaderScreen />;
   }
   if (state.error && state.rows.length === 0) {
     return (
@@ -242,7 +228,7 @@ function BoardList<R>({
       ListFooterComponent={
         state.loading && state.rows.length > 0 ? (
           <View style={styles.footerLoader}>
-            <ActivityIndicator color={colors.primary} />
+            <OrbitLoaderMini />
           </View>
         ) : null
       }
@@ -313,7 +299,6 @@ const styles = StyleSheet.create({
   },
   rankTextTop: { color: colors.goldAccent },
 
-  skeletonBody: { padding: spacing.lg, gap: spacing.sm },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: spacing.lg },
   errorText: { color: colors.textSecondary, fontSize: 14 },
   footerLoader: { paddingVertical: spacing.lg, alignItems: 'center' },

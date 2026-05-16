@@ -1,7 +1,8 @@
 import { useAuth, useSignIn } from '@clerk/clerk-expo';
 import { Redirect } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
+import { OrbitLoaderScreen } from '../src/components/OrbitLoader';
 import { makeAnonApi } from '../src/lib/api';
 import { colors, spacing } from '../src/lib/theme';
 
@@ -55,23 +56,26 @@ export default function SplashScreen() {
     return <Redirect href="/(tabs)" />;
   }
 
-  return (
-    <View style={styles.root}>
-      <View style={styles.brand}>
-        <Text style={styles.wordmark}>STOCK</Text>
-        <Text style={[styles.wordmark, styles.wordmarkAccent]}>WARS</Text>
-      </View>
-      {error ? (
-        <Text style={styles.error}>{error}</Text>
-      ) : (
-        <View style={styles.spinnerRow}>
-          {busy ? <ActivityIndicator color={colors.primary} /> : null}
-          <Text style={styles.subtitle}>Loading the market…</Text>
+  if (error) {
+    return (
+      <View style={styles.root}>
+        <View style={styles.brand}>
+          <Text style={styles.wordmark}>STOCK</Text>
+          <Text style={[styles.wordmark, styles.wordmarkAccent]}>WARS</Text>
         </View>
-      )}
-      <Text style={styles.legal}>13+ only · play money only</Text>
-    </View>
-  );
+        <Text style={styles.error}>{error}</Text>
+        <Text style={styles.legal}>13+ only · play money only</Text>
+      </View>
+    );
+  }
+  // Guest provisioning is the canonical "page loading in" moment for
+  // a first launch — show ONLY the orbit (no wordmark, no chrome).
+  // The phrase `busy` is what gates this rather than `authLoaded`
+  // alone because we briefly hold the loader open while signIn.create
+  // + setActive resolve too. Suppressed-render `busy` notwithstanding,
+  // the effect's `startedRef` keeps the actual `createGuest` call
+  // single-flight.
+  return <OrbitLoaderScreen />;
 }
 
 const styles = StyleSheet.create({
@@ -91,8 +95,6 @@ const styles = StyleSheet.create({
     letterSpacing: 4,
   },
   wordmarkAccent: { color: colors.primary },
-  spinnerRow: { flexDirection: 'row', gap: spacing.md, alignItems: 'center' },
-  subtitle: { color: colors.textSecondary, fontSize: 14 },
   error: { color: colors.danger, fontSize: 14, textAlign: 'center' },
   legal: {
     position: 'absolute',

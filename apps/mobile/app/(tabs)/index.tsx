@@ -12,7 +12,6 @@ import {
 } from 'lucide-react-native';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   FlatList,
   Pressable,
   RefreshControl,
@@ -24,7 +23,7 @@ import {
 } from 'react-native';
 import { FilterChip } from '../../src/components/FilterChip';
 import { Header } from '../../src/components/Header';
-import { Skeleton } from '../../src/components/Skeleton';
+import { OrbitLoaderMini, OrbitLoaderScreen } from '../../src/components/OrbitLoader';
 import { StockCard } from '../../src/components/StockCard';
 import { colors, radius, spacing } from '../../src/lib/theme';
 import { useDiscoveryFeed } from '../../src/lib/use-discovery-feed';
@@ -70,6 +69,12 @@ export default function MarketsTab() {
 
   const { state, refresh, loadMore } = useDiscoveryFeed(filter, debouncedQ);
   const isSearching = debouncedQ.trim().length > 0;
+
+  // Initial page load — show ONLY the orbit, full-screen. Chrome
+  // (header, hero, search, chips) flashes back in once data lands.
+  if (state.loading && state.items.length === 0) {
+    return <OrbitLoaderScreen />;
+  }
 
   const listHeader = useMemo(
     () => (
@@ -149,9 +154,7 @@ export default function MarketsTab() {
           if (state.cursor && !state.loadingMore && !state.loading) void loadMore();
         }}
         ListEmptyComponent={
-          state.loading ? (
-            <SkeletonList />
-          ) : state.error ? (
+          state.error ? (
             <View style={styles.empty}>
               <Text style={styles.emptyText}>{state.error}</Text>
             </View>
@@ -173,37 +176,11 @@ export default function MarketsTab() {
         ListFooterComponent={
           state.loadingMore ? (
             <View style={styles.footerLoader}>
-              <ActivityIndicator color={colors.primary} />
+              <OrbitLoaderMini />
             </View>
           ) : null
         }
       />
-    </View>
-  );
-}
-
-function SkeletonList() {
-  return (
-    <View style={{ gap: spacing.md }}>
-      {[0, 1, 2, 3].map((i) => (
-        <View key={i} style={styles.skeletonCard}>
-          <View style={{ flexDirection: 'row', gap: spacing.md }}>
-            <Skeleton width={56} height={56} radius="md" />
-            <View style={{ flex: 1, gap: 8 }}>
-              <Skeleton width="70%" height={20} />
-              <Skeleton width="40%" height={12} />
-            </View>
-          </View>
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-            <Skeleton width={90} height={22} />
-            <Skeleton width={60} height={16} />
-          </View>
-          <View style={{ flexDirection: 'row', gap: spacing.lg }}>
-            <Skeleton width={80} height={16} />
-            <Skeleton width={80} height={16} />
-          </View>
-        </View>
-      ))}
     </View>
   );
 }
@@ -274,15 +251,6 @@ const styles = StyleSheet.create({
     borderRadius: radius.full,
   },
   emptyBtnText: { color: colors.background, fontWeight: '700' },
-
-  skeletonCard: {
-    backgroundColor: colors.surface,
-    borderRadius: radius.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: spacing.lg,
-    gap: spacing.md,
-  },
 
   footerLoader: { paddingVertical: spacing.lg, alignItems: 'center' },
 });
