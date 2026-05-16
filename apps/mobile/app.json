@@ -5,7 +5,9 @@
     "version": "0.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
+    "backgroundColor": "#0A0E1A",
     "newArchEnabled": true,
+    "scheme": "stockwars",
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "app.stockwars.mobile"
@@ -15,6 +17,12 @@
     },
     "web": {
       "bundler": "metro"
+    },
+    "plugins": ["expo-router", "expo-secure-store"],
+    "extra": {
+      "router": {
+        "origin": false
+      }
     }
   }
 }
