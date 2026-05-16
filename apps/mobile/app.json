@@ -8,15 +8,22 @@
     "backgroundColor": "#0A0E1A",
     "newArchEnabled": true,
     "scheme": "stockwars",
+    "icon": "./assets/icon.png",
     "ios": {
       "supportsTablet": false,
-      "bundleIdentifier": "app.stockwars.mobile"
+      "bundleIdentifier": "app.stockwars.mobile",
+      "icon": "./assets/icon.png"
     },
     "android": {
-      "package": "app.stockwars.mobile"
+      "package": "app.stockwars.mobile",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#0A0E1A"
+      }
     },
     "web": {
-      "bundler": "metro"
+      "bundler": "metro",
+      "favicon": "./assets/icon.png"
     },
     "plugins": ["expo-router", "expo-secure-store"],
     "extra": {
