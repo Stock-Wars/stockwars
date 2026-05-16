@@ -1,0 +1,204 @@
+import { type DiscoveryItem, formatDollars, formatPrice } from '@stockwars/api-client';
+import { useRouter } from 'expo-router';
+import { Eye, Flame, Heart } from 'lucide-react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { withAlpha } from '../lib/colors';
+import { colors, radius, spacing } from '../lib/theme';
+import { ChangeBadge } from './ChangeBadge';
+import { StockImage, stockNameColor } from './StockImage';
+
+type Props = {
+  item: DiscoveryItem;
+  onPress?: () => void;
+};
+
+/**
+ * Native port of apps/web's StockCard. Same information hierarchy:
+ *
+ *   Row 1: 56px logo · display name + $ticker / @creator · trending /
+ *          listed pills
+ *   Row 2: Price (lime mono) · 24h change badge
+ *   Row 3: 24h volume · holder count
+ *   Row 4 (footer): like icon + count · viewer count
+ *
+ * No like-toggle action here yet — Phase 2 keeps the card a passive
+ * read surface and routes likes to the stock detail screen. Adding
+ * a real `LikeButton` is a follow-on once the dedicated like endpoint
+ * has the optimistic-state plumbing the web uses.
+ */
+export function StockCard({ item, onPress }: Props) {
+  const router = useRouter();
+  const tintedName = stockNameColor({
+    customImageUrl: item.customImageUrl,
+    customColorPrimary: item.customColorPrimary,
+    customColorAccent: item.customColorAccent,
+  });
+  return (
+    <Pressable
+      onPress={() => {
+        onPress?.();
+        router.push(`/s/${encodeURIComponent(item.ticker)}`);
+      }}
+      style={({ pressed }) => [styles.card, pressed ? styles.cardPressed : null]}
+      accessibilityRole="button"
+      accessibilityLabel={`${item.displayName} ${item.ticker}`}
+    >
+      <View style={styles.headerRow}>
+        <StockImage
+          ticker={item.ticker}
+          customImageUrl={item.customImageUrl}
+          customColorPrimary={item.customColorPrimary}
+          customColorAccent={item.customColorAccent}
+          size={56}
+        />
+        <View style={styles.titleCol}>
+          <Text style={[styles.name, tintedName ? { color: tintedName } : null]} numberOfLines={2}>
+            {item.displayName}
+          </Text>
+          <Text style={styles.meta} numberOfLines={1}>
+            ${item.ticker}
+            {item.isVerified ? '  ✓' : ''}
+            <Text style={styles.metaDim}> · @{item.creatorUsername}</Text>
+          </Text>
+          {item.isTrending || item.listedAt ? (
+            <View style={styles.badgeRow}>
+              {item.isTrending ? (
+                <View style={[styles.badge, styles.trending]}>
+                  <Flame size={9} color={colors.primary} strokeWidth={2.25} />
+                  <Text style={[styles.badgeText, { color: colors.primary }]}>Trending</Text>
+                </View>
+              ) : null}
+              {item.listedAt ? (
+                <View style={[styles.badge, styles.listed]}>
+                  <Text style={[styles.badgeText, { color: colors.goldAccent }]}>Listed</Text>
+                </View>
+              ) : null}
+            </View>
+          ) : null}
+        </View>
+      </View>
+
+      <View style={styles.priceRow}>
+        <View>
+          <Text style={styles.dim}>Price</Text>
+          <Text style={styles.price}>{formatPrice(item.currentPriceCentiCents)}</Text>
+        </View>
+        <ChangeBadge bps={item.change24hBps} />
+      </View>
+
+      <View style={styles.statsRow}>
+        <View style={styles.statCell}>
+          <Text style={styles.dim}>24h volume</Text>
+          <Text style={styles.stat}>{formatDollars(item.volume24hCents, { compact: true })}</Text>
+        </View>
+        <View style={styles.statCell}>
+          <Text style={styles.dim}>Holders</Text>
+          <Text style={styles.stat}>{item.holders}</Text>
+        </View>
+      </View>
+
+      <View style={styles.footer}>
+        <View style={styles.footerLeft}>
+          <Heart
+            size={14}
+            color={item.viewerLiked ? colors.primary : colors.textSecondary}
+            fill={item.viewerLiked ? colors.primary : 'transparent'}
+            strokeWidth={2.25}
+          />
+          <Text style={[styles.footerText, item.viewerLiked ? styles.footerTextLime : null]}>
+            {item.likeCount}
+          </Text>
+        </View>
+        <View style={styles.footerLeft}>
+          <Eye size={12} color={colors.textSecondary} strokeWidth={2.25} />
+          <Text style={styles.footerText}>{item.viewerCount}</Text>
+        </View>
+      </View>
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  card: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: spacing.lg,
+    gap: spacing.md,
+  },
+  cardPressed: { borderColor: withAlpha(colors.primary, 0.5), transform: [{ scale: 0.99 }] },
+
+  headerRow: { flexDirection: 'row', gap: spacing.md, alignItems: 'flex-start' },
+  titleCol: { flex: 1, minWidth: 0, gap: 2 },
+  name: { color: colors.textPrimary, fontSize: 20, fontWeight: '800', lineHeight: 24 },
+  meta: {
+    color: colors.textPrimary,
+    fontSize: 12,
+    fontFamily: 'Menlo',
+    marginTop: 2,
+  },
+  metaDim: { color: colors.textSecondary },
+
+  badgeRow: { flexDirection: 'row', gap: spacing.xs, marginTop: 4 },
+  badge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: spacing.xs,
+    paddingVertical: 2,
+    borderRadius: radius.full,
+  },
+  trending: {
+    backgroundColor: withAlpha(colors.primary, 0.1),
+    borderWidth: 1,
+    borderColor: withAlpha(colors.primary, 0.3),
+  },
+  listed: { backgroundColor: withAlpha(colors.goldAccent, 0.2) },
+  badgeText: {
+    fontFamily: 'Menlo',
+    fontSize: 9,
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+    fontWeight: '700',
+  },
+
+  priceRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-end',
+  },
+  dim: {
+    fontFamily: 'Menlo',
+    fontSize: 10,
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+    color: colors.textSecondary,
+  },
+  price: {
+    fontFamily: 'Menlo',
+    fontSize: 20,
+    color: colors.primary,
+    fontWeight: '700',
+    marginTop: 2,
+  },
+
+  statsRow: { flexDirection: 'row', gap: spacing.lg },
+  statCell: { flex: 1 },
+  stat: { fontFamily: 'Menlo', fontSize: 13, color: colors.textPrimary, marginTop: 2 },
+
+  footer: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingTop: spacing.md,
+    borderTopWidth: 1,
+    borderTopColor: withAlpha(colors.border, 0.5),
+  },
+  footerLeft: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  footerText: {
+    fontFamily: 'Menlo',
+    fontSize: 11,
+    color: colors.textSecondary,
+  },
+  footerTextLime: { color: colors.primary },
+});

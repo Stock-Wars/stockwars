@@ -1,27 +1,30 @@
 import { useAuth } from '@clerk/clerk-expo';
 import { Redirect, Tabs } from 'expo-router';
-import { Compass, Home, Plus, User } from 'lucide-react-native';
+import { Bell, LineChart, Plus, Trophy, Wallet } from 'lucide-react-native';
 import { StyleSheet, View } from 'react-native';
 import { colors, radius } from '../../src/lib/theme';
 
-// The center "Create" tab is the primary CTA on the bottom nav — same
-// pattern as the web app's lime-filled Create button. Renders a
-// filled lime tile around the icon so it pops out of the row.
+/**
+ * Bottom tab bar. Phase 2 restructure: Markets / Portfolio / Create /
+ * Boards / Alerts — mirrors the mobile bottom nav on the web app.
+ * Profile moved out of the tabs and lives behind the avatar tap in
+ * the shared Header (one screen above this layer in the stack).
+ *
+ * The Create tab gets the lime-fill primary-CTA treatment: filled
+ * lime circle around the plus icon, slightly raised so it pops out
+ * of the row.
+ */
 function CreateTabIcon({ focused }: { focused: boolean }) {
   return (
     <View style={[styles.createBubble, focused ? styles.createBubbleFocused : null]}>
-      <Plus color={colors.background} size={24} strokeWidth={2.5} />
+      <Plus color={colors.background} size={24} strokeWidth={2.75} />
     </View>
   );
 }
 
 export default function TabsLayout() {
   const { isLoaded, isSignedIn } = useAuth();
-  // Tabs require a Clerk session — either guest or claimed. If a user
-  // somehow lands here unauthed (e.g. sign-out happened on another
-  // tab) bounce back to the splash which will re-provision a guest.
   if (isLoaded && !isSignedIn) return <Redirect href="/" />;
-
   return (
     <Tabs
       screenOptions={{
@@ -36,21 +39,21 @@ export default function TabsLayout() {
           paddingTop: 8,
           paddingBottom: 24,
         },
-        tabBarLabelStyle: { fontSize: 11, fontWeight: '600', letterSpacing: 0.4 },
+        tabBarLabelStyle: { fontSize: 10, fontWeight: '600', letterSpacing: 0.4 },
       }}
     >
       <Tabs.Screen
         name="index"
         options={{
-          title: 'Home',
-          tabBarIcon: ({ color, size }) => <Home color={color} size={size} />,
+          title: 'Markets',
+          tabBarIcon: ({ color, size }) => <LineChart color={color} size={size} />,
         }}
       />
       <Tabs.Screen
-        name="discover"
+        name="portfolio"
         options={{
-          title: 'Discover',
-          tabBarIcon: ({ color, size }) => <Compass color={color} size={size} />,
+          title: 'Portfolio',
+          tabBarIcon: ({ color, size }) => <Wallet color={color} size={size} />,
         }}
       />
       <Tabs.Screen
@@ -58,14 +61,21 @@ export default function TabsLayout() {
         options={{
           title: 'Create',
           tabBarIcon: ({ focused }) => <CreateTabIcon focused={focused} />,
-          tabBarLabelStyle: { fontSize: 11, fontWeight: '700', color: colors.primary },
+          tabBarLabelStyle: { fontSize: 10, fontWeight: '700', color: colors.primary },
         }}
       />
       <Tabs.Screen
-        name="profile"
+        name="boards"
         options={{
-          title: 'Profile',
-          tabBarIcon: ({ color, size }) => <User color={color} size={size} />,
+          title: 'Boards',
+          tabBarIcon: ({ color, size }) => <Trophy color={color} size={size} />,
+        }}
+      />
+      <Tabs.Screen
+        name="alerts"
+        options={{
+          title: 'Alerts',
+          tabBarIcon: ({ color, size }) => <Bell color={color} size={size} />,
         }}
       />
     </Tabs>
@@ -86,7 +96,5 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.4,
     shadowRadius: 8,
   },
-  createBubbleFocused: {
-    transform: [{ scale: 1.05 }],
-  },
+  createBubbleFocused: { transform: [{ scale: 1.05 }] },
 });
