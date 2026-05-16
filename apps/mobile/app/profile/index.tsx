@@ -1,42 +1,122 @@
 import { useClerk } from '@clerk/clerk-expo';
+import type { PublicProfile } from '@stockwars/api-client';
 import { formatDollars } from '@stockwars/api-client';
 import { Stack, useRouter } from 'expo-router';
-import { ChevronLeft, ChevronRight, TriangleAlert } from 'lucide-react-native';
-import { useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  Bell,
+  ChevronLeft,
+  ChevronRight,
+  LogOut,
+  type LucideIcon,
+  Settings as SettingsIcon,
+  Share2,
+  TriangleAlert,
+  UserPen,
+  Users,
+} from 'lucide-react-native';
+import { useCallback, useEffect, useState } from 'react';
+import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Avatar } from '../../src/components/Avatar';
-import { Button } from '../../src/components/Button';
+import { MonthlyStocksBar } from '../../src/components/MonthlyStocksBar';
+import { ProfileStatsRow } from '../../src/components/ProfileStatsRow';
+import { Skeleton } from '../../src/components/Skeleton';
+import { useApi } from '../../src/lib/api';
 import { withAlpha } from '../../src/lib/colors';
 import { useSession } from '../../src/lib/session';
 import { colors, radius, spacing } from '../../src/lib/theme';
 
 /**
- * Profile screen, now accessed by tapping the avatar in the shared
- * Header (Phase 2 restructure pulled Profile out of the tab bar).
- * Same content the Phase 1 profile tab carried — claim-account CTA
- * for guests, identity block, stats grid, action list — with the
- * stats grid expanded to mirror web's "total trades / stocks created
- * / current streak" affordances.
+ * Own-profile screen, /profile. Reached by tapping the avatar in the
+ * shared Header (Phase 2 pulled Profile out of the tab bar). Rebuilt
+ * to mirror apps/web's profile hero — avatar + handle + joined date,
+ * NET WORTH banner, three-stat divider row (P&L this week / Stocks
+ * created / Trades made), monthly-stocks usage bar — and to surface
+ * Settings + Sign out as first-class affordances rather than buried
+ * row taps.
  *
- * Stats marked "—" are placeholders pending API extension. /me only
- * carries the stock-creation usage; trade count + listings-achieved
- * surface from a later phase's /portfolio extension.
+ * Reads /api/me from the SessionProvider (cash + monthlyStocks +
+ * cosmetics) AND /api/public/users/<me.username> for the rich stats
+ * (weekly P&L, stocksCreated, tradesMade, prestige badges). Same
+ * two-call shape web uses for its own profile page.
  */
 export default function ProfileScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { state, reload } = useSession();
   const { signOut } = useClerk();
-  const [signingOut, setSigningOut] = useState(false);
+  const api = useApi();
 
-  if (state.kind === 'loading') {
+  const [publicProfile, setPublicProfile] = useState<PublicProfile | null>(null);
+  const [publicLoading, setPublicLoading] = useState(true);
+  const [signingOut, setSigningOut] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const username = state.kind === 'ready' ? state.user.username : null;
+
+  const loadPublic = useCallback(async () => {
+    if (!username) return;
+    setPublicLoading(true);
+    try {
+      const res = await api.publicProfile(username);
+      setPublicProfile(res);
+    } catch (err) {
+      console.warn('[stockwars] own publicProfile load failed', err);
+    } finally {
+      setPublicLoading(false);
+    }
+  }, [api, username]);
+
+  useEffect(() => {
+    void loadPublic();
+  }, [loadPublic]);
+
+  async function onRefresh() {
+    setRefreshing(true);
+    try {
+      await Promise.all([reload(), loadPublic()]);
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  async function handleSignOut() {
+    // iOS-style confirm so a stray tap doesn't blow up the session
+    // — Clerk sign-out also drops the keychain JWT, which means the
+    // user re-provisions as a fresh guest on the next launch.
+    Alert.alert(
+      'Sign out?',
+      'You can sign back in any time. A new guest session will start until you do.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Sign out',
+          style: 'destructive',
+          onPress: async () => {
+            setSigningOut(true);
+            try {
+              await signOut();
+              router.replace('/');
+            } catch (err) {
+              console.error('[stockwars] sign out failed', err);
+              setSigningOut(false);
+            }
+          },
+        },
+      ],
+    );
+  }
+
+  if (state.kind === 'loading' || (state.kind === 'ready' && !publicProfile && publicLoading)) {
     return (
       <View style={[styles.root, { paddingTop: insets.top }]}>
         <Stack.Screen options={{ headerShown: false }} />
         <TopChrome onBack={() => router.back()} />
-        <View style={styles.center}>
-          <ActivityIndicator color={colors.primary} />
+        <View style={styles.skeletonBody}>
+          <Skeleton width="100%" height={120} radius="lg" />
+          <Skeleton width="100%" height={120} radius="lg" />
+          <Skeleton width="100%" height={64} radius="md" />
+          <Skeleton width="100%" height={140} radius="md" />
         </View>
       </View>
     );
@@ -47,39 +127,46 @@ export default function ProfileScreen() {
       <View style={[styles.root, { paddingTop: insets.top }]}>
         <Stack.Screen options={{ headerShown: false }} />
         <TopChrome onBack={() => router.back()} />
-        <View style={styles.center}>
-          <Text style={styles.errorText}>
+        <View style={styles.errorBody}>
+          <Text style={styles.errorTitle}>
             {state.kind === 'error' ? state.message : 'Sign in to view your profile.'}
           </Text>
-          <Button label="Retry" onPress={reload} variant="secondary" />
+          <Pressable style={styles.retryBtn} onPress={reload}>
+            <Text style={styles.retryText}>Retry</Text>
+          </Pressable>
         </View>
       </View>
     );
   }
 
+  if (state.kind !== 'ready') return null;
   const { user } = state;
   const isGuest = user.accountClaimedAt === null;
-  const memberSince = new Date(user.createdAt).toLocaleDateString(undefined, {
+  const joined = new Date(user.createdAt).toLocaleDateString('en-US', {
     month: 'short',
+    day: 'numeric',
     year: 'numeric',
   });
 
-  async function handleSignOut() {
-    setSigningOut(true);
-    try {
-      await signOut();
-      router.replace('/');
-    } catch (err) {
-      console.error('[stockwars] sign out failed', err);
-      setSigningOut(false);
-    }
-  }
+  const weeklyPnl = publicProfile ? BigInt(publicProfile.stats.weeklyRealizedPnlCents) : 0n;
+  const weeklyPositive = weeklyPnl >= 0n;
+  const netWorthCents = publicProfile?.stats.netWorthCents ?? user.cashBalance;
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
       <Stack.Screen options={{ headerShown: false }} />
       <TopChrome onBack={() => router.back()} />
-      <ScrollView contentContainerStyle={styles.scroll}>
+      <ScrollView
+        contentContainerStyle={styles.scroll}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            tintColor={colors.primary}
+            colors={[colors.primary]}
+          />
+        }
+      >
         {isGuest ? (
           <Pressable
             style={({ pressed }) => [styles.claimCard, pressed ? { opacity: 0.94 } : null]}
@@ -94,28 +181,66 @@ export default function ProfileScreen() {
           </Pressable>
         ) : null}
 
-        <View style={styles.identity}>
-          <Avatar username={user.username} imageUrl={user.profileImageUrl} size={72} />
+        <View style={styles.heroCard}>
+          <Avatar username={user.username} imageUrl={user.profileImageUrl} size={64} />
           <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={styles.username} numberOfLines={1}>
+            <Text style={styles.heroHandle} numberOfLines={1}>
               @{user.username}
             </Text>
-            {user.email ? (
-              <Text style={styles.email} numberOfLines={1}>
-                {user.email}
-              </Text>
-            ) : null}
-            <Text style={styles.referral} numberOfLines={1}>
-              Ref code: <Text style={styles.referralMono}>{user.referralCode}</Text>
-            </Text>
+            <Text style={styles.heroJoined}>Joined {joined}</Text>
           </View>
         </View>
 
-        <View style={styles.statsGrid}>
-          <Stat label="Cash" value={formatDollars(user.cashBalance)} mono accent />
-          <Stat label="Streak" value={`${user.streakDays}d`} />
-          <Stat label="Joined" value={memberSince} />
-          <Stat label="Referrals" value={`${user.referralCount}`} />
+        <View style={styles.netWorthCard}>
+          <Text style={styles.dim}>Net worth</Text>
+          <Text
+            style={styles.netWorthValue}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            accessibilityLabel={`Net worth ${formatDollars(netWorthCents)}`}
+          >
+            {formatDollars(netWorthCents)}
+          </Text>
+          <Text style={styles.netWorthSub}>
+            cash{' '}
+            <Text style={styles.netWorthSubMono}>
+              {formatDollars(user.cashBalance, { compact: true })}
+            </Text>
+          </Text>
+        </View>
+
+        {publicProfile ? (
+          <View style={styles.statsCard}>
+            <ProfileStatsRow
+              cells={[
+                {
+                  label: 'P&L this week',
+                  value: `${weeklyPositive ? '+' : ''}${formatDollars(publicProfile.stats.weeklyRealizedPnlCents, { compact: true })}`,
+                  accent: weeklyPositive ? 'up' : 'down',
+                },
+                {
+                  label: 'Stocks created',
+                  value: publicProfile.stats.stocksCreated.toLocaleString('en-US'),
+                },
+                {
+                  label: 'Trades made',
+                  value: publicProfile.stats.tradesMade.toLocaleString('en-US'),
+                },
+              ]}
+            />
+          </View>
+        ) : null}
+
+        <View style={styles.monthlyCard}>
+          <MonthlyStocksBar
+            usage={
+              publicProfile?.monthlyStocks ?? {
+                used: 0,
+                limit: 10,
+                resetAt: new Date().toISOString(),
+              }
+            }
+          />
         </View>
 
         {isGuest ? (
@@ -127,52 +252,65 @@ export default function ProfileScreen() {
           </View>
         ) : null}
 
-        <Section>
-          <Row label="Edit profile" stub onPress={() => router.push('/profile/edit')} />
-          <Row label="Refer a friend" stub onPress={() => {}} />
-          <Row label="Notifications" stub onPress={() => {}} />
-          <Row label="Settings" stub onPress={() => {}} />
-        </Section>
+        {/* Account section — Settings + Sign out are now top-level
+            rows with explicit lucide icons so they read as the
+            primary "this is what a profile menu does" actions, not
+            a buried bottom button. */}
+        <View style={styles.section}>
+          <SectionHeader label="Account" />
+          <Row
+            icon={UserPen}
+            label="Edit profile"
+            soon
+            onPress={() => router.push('/profile/edit')}
+          />
+          <Row icon={Users} label="Refer a friend" soon onPress={() => router.push('/profile')} />
+          <Row icon={Bell} label="Notifications" soon onPress={() => router.push('/profile')} />
+          <Row
+            icon={Share2}
+            label="View public profile"
+            onPress={() => router.push(`/u/${encodeURIComponent(user.username)}`)}
+          />
+          <Row icon={SettingsIcon} label="Settings" onPress={() => router.push('/settings')} />
+          <Row
+            icon={LogOut}
+            label={signingOut ? 'Signing out…' : 'Sign out'}
+            danger
+            disabled={signingOut}
+            onPress={handleSignOut}
+            isLast
+          />
+        </View>
 
         {isGuest ? (
           <View style={styles.actions}>
-            <Button label="Claim your account" onPress={() => router.push('/auth/sign-up')} />
-            <Button
-              label="I already have an account"
-              variant="secondary"
+            <Pressable
+              style={({ pressed }) => [
+                styles.primaryBtn,
+                pressed ? styles.primaryBtnPressed : null,
+              ]}
+              onPress={() => router.push('/auth/sign-up')}
+            >
+              <Text style={styles.primaryBtnText}>Claim your account</Text>
+            </Pressable>
+            <Pressable
+              style={({ pressed }) => [
+                styles.secondaryBtn,
+                pressed ? styles.secondaryBtnPressed : null,
+              ]}
               onPress={() => router.push('/auth/sign-in')}
-            />
+            >
+              <Text style={styles.secondaryBtnText}>I already have an account</Text>
+            </Pressable>
           </View>
-        ) : (
-          <Button
-            label="Sign out"
-            variant="danger"
-            loading={signingOut}
-            onPress={handleSignOut}
-            style={{ marginTop: spacing.md }}
-          />
-        )}
+        ) : null}
+
+        <Text style={styles.legal}>
+          Ref code <Text style={styles.referralMono}>{user.referralCode}</Text> · 13+ only · play
+          money only
+        </Text>
       </ScrollView>
     </View>
-  );
-}
-
-function Section({ children }: { children: React.ReactNode }) {
-  return <View style={styles.section}>{children}</View>;
-}
-
-function Row({ label, stub, onPress }: { label: string; stub?: boolean; onPress: () => void }) {
-  return (
-    <Pressable
-      onPress={onPress}
-      style={({ pressed }) => [styles.row, pressed ? styles.rowPressed : null]}
-    >
-      <Text style={styles.rowLabel}>{label}</Text>
-      <View style={styles.rowRight}>
-        {stub ? <Text style={styles.rowStub}>Soon</Text> : null}
-        <ChevronRight color={colors.textSecondary} size={16} strokeWidth={2.25} />
-      </View>
-    </Pressable>
   );
 }
 
@@ -188,25 +326,56 @@ function TopChrome({ onBack }: { onBack: () => void }) {
   );
 }
 
-function Stat({
-  label,
-  value,
-  mono,
-  accent,
-}: { label: string; value: string; mono?: boolean; accent?: boolean }) {
+function SectionHeader({ label }: { label: string }) {
   return (
-    <View style={styles.statCell}>
-      <Text style={styles.statLabel}>{label}</Text>
-      <Text
-        style={[
-          styles.statValue,
-          mono ? styles.statValueMono : null,
-          accent ? styles.statValueAccent : null,
-        ]}
-      >
-        {value}
-      </Text>
+    <View style={styles.sectionHeader}>
+      <Text style={styles.dim}>{label}</Text>
     </View>
+  );
+}
+
+function Row({
+  icon: Icon,
+  label,
+  onPress,
+  soon,
+  danger,
+  disabled,
+  isLast,
+}: {
+  icon: LucideIcon;
+  label: string;
+  onPress: () => void;
+  soon?: boolean;
+  danger?: boolean;
+  disabled?: boolean;
+  isLast?: boolean;
+}) {
+  const tint = danger ? colors.danger : colors.textPrimary;
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      style={({ pressed }) => [
+        styles.row,
+        isLast ? null : styles.rowDivider,
+        pressed ? styles.rowPressed : null,
+        disabled ? styles.rowDisabled : null,
+      ]}
+    >
+      <View style={styles.rowIcon}>
+        <Icon color={tint} size={18} strokeWidth={2.25} />
+      </View>
+      <Text style={[styles.rowLabel, { color: tint }]} numberOfLines={1}>
+        {label}
+      </Text>
+      <View style={styles.rowRight}>
+        {soon ? <Text style={styles.rowSoon}>Soon</Text> : null}
+        {!danger ? (
+          <ChevronRight color={colors.textSecondary} size={16} strokeWidth={2.25} />
+        ) : null}
+      </View>
+    </Pressable>
   );
 }
 
@@ -226,8 +395,17 @@ const styles = StyleSheet.create({
   chromeBtn: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
   chromeTitle: { color: colors.textPrimary, fontSize: 17, fontWeight: '700' },
 
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.lg },
-  errorText: { color: colors.textSecondary },
+  skeletonBody: { padding: spacing.lg, gap: spacing.lg },
+  errorBody: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.lg },
+  errorTitle: { color: colors.textPrimary, fontSize: 18, fontWeight: '700' },
+  retryBtn: {
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md,
+    borderRadius: radius.md,
+  },
+  retryText: { color: colors.textPrimary, fontWeight: '600' },
 
   claimCard: {
     backgroundColor: colors.primary,
@@ -238,31 +416,52 @@ const styles = StyleSheet.create({
   claimTitle: { color: colors.background, fontSize: 22, fontWeight: '800' },
   claimCopy: { color: colors.background, fontSize: 14, opacity: 0.85, lineHeight: 20 },
 
-  identity: { flexDirection: 'row', alignItems: 'center', gap: spacing.lg },
-  username: { color: colors.textPrimary, fontSize: 22, fontWeight: '700' },
-  email: { color: colors.textSecondary, fontSize: 13, marginTop: 2 },
-  referral: { color: colors.textSecondary, fontSize: 12, marginTop: 4 },
-  referralMono: { fontFamily: 'Menlo', color: colors.textPrimary },
-
-  statsGrid: {
+  heroCard: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: spacing.lg,
     backgroundColor: colors.surface,
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
     borderWidth: 1,
     borderColor: colors.border,
-    padding: spacing.md,
+    padding: spacing.lg,
   },
-  statCell: { flexBasis: '50%', paddingVertical: spacing.sm, gap: 4 },
-  statLabel: {
-    color: colors.textSecondary,
-    fontSize: 11,
+  heroHandle: { color: colors.textPrimary, fontSize: 24, fontWeight: '800' },
+  heroJoined: { fontFamily: 'Menlo', fontSize: 12, color: colors.textSecondary, marginTop: 2 },
+
+  netWorthCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: spacing.xl,
+    gap: spacing.xs,
+  },
+  dim: {
+    fontFamily: 'Menlo',
+    fontSize: 10,
     letterSpacing: 0.6,
     textTransform: 'uppercase',
+    color: colors.textSecondary,
   },
-  statValue: { color: colors.textPrimary, fontSize: 17, fontWeight: '600' },
-  statValueMono: { fontFamily: 'Menlo' },
-  statValueAccent: { color: colors.primary },
+  netWorthValue: { fontFamily: 'Menlo', fontSize: 40, fontWeight: '800', color: colors.primary },
+  netWorthSub: { fontFamily: 'Menlo', fontSize: 12, color: colors.textSecondary, marginTop: 2 },
+  netWorthSubMono: { color: colors.textPrimary },
+
+  statsCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    overflow: 'hidden',
+  },
+  monthlyCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: spacing.lg,
+  },
 
   warning: {
     flexDirection: 'row',
@@ -278,30 +477,72 @@ const styles = StyleSheet.create({
 
   section: {
     backgroundColor: colors.surface,
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
     borderWidth: 1,
     borderColor: colors.border,
     overflow: 'hidden',
   },
+  sectionHeader: {
+    paddingHorizontal: spacing.md,
+    paddingTop: spacing.md,
+    paddingBottom: spacing.sm,
+  },
   row: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
+    gap: spacing.md,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.md,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
+    minHeight: 52,
   },
+  rowDivider: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
   rowPressed: { backgroundColor: colors.surfaceElev },
-  rowLabel: { color: colors.textPrimary, fontSize: 15 },
+  rowDisabled: { opacity: 0.5 },
+  rowIcon: {
+    width: 32,
+    height: 32,
+    borderRadius: radius.full,
+    backgroundColor: colors.surfaceElev,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  rowLabel: { flex: 1, fontSize: 15, fontWeight: '600' },
   rowRight: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
-  rowStub: {
+  rowSoon: {
     fontFamily: 'Menlo',
     fontSize: 10,
-    color: colors.textSecondary,
     letterSpacing: 0.6,
     textTransform: 'uppercase',
+    color: colors.textSecondary,
   },
 
   actions: { gap: spacing.md },
+  primaryBtn: {
+    minHeight: 48,
+    borderRadius: radius.md,
+    backgroundColor: colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  primaryBtnPressed: { opacity: 0.9 },
+  primaryBtnText: { color: colors.background, fontWeight: '800', fontSize: 16 },
+  secondaryBtn: {
+    minHeight: 48,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surfaceElev,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  secondaryBtnPressed: { borderColor: withAlpha(colors.primary, 0.5) },
+  secondaryBtnText: { color: colors.textPrimary, fontWeight: '600', fontSize: 15 },
+
+  legal: {
+    textAlign: 'center',
+    color: colors.textSecondary,
+    fontSize: 12,
+    letterSpacing: 0.3,
+  },
+  referralMono: { fontFamily: 'Menlo', color: colors.textPrimary },
 });

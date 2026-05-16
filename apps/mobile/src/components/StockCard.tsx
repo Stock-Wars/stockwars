@@ -58,7 +58,20 @@ export function StockCard({ item, onPress }: Props) {
           <Text style={styles.meta} numberOfLines={1}>
             ${item.ticker}
             {item.isVerified ? '  ✓' : ''}
-            <Text style={styles.metaDim}> · @{item.creatorUsername}</Text>
+            <Text style={styles.metaDim}> · </Text>
+            <Text
+              style={styles.metaLink}
+              onPress={(e) => {
+                // Stop the parent card press so tapping the username
+                // routes to the creator's profile instead of opening
+                // the stock — mirrors web's nested role="link".
+                e.stopPropagation();
+                router.push(`/u/${encodeURIComponent(item.creatorUsername)}`);
+              }}
+              suppressHighlighting
+            >
+              @{item.creatorUsername}
+            </Text>
           </Text>
           {item.isTrending || item.listedAt ? (
             <View style={styles.badgeRow}>
@@ -139,6 +152,7 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   metaDim: { color: colors.textSecondary },
+  metaLink: { color: colors.textSecondary, fontWeight: '600' },
 
   badgeRow: { flexDirection: 'row', gap: spacing.xs, marginTop: 4 },
   badge: {

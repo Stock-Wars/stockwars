@@ -205,13 +205,20 @@ export default function StockDetailScreen() {
           ) : (
             <View style={{ gap: spacing.xs }}>
               {topHolders.slice(0, 10).map((h) => (
-                <View key={h.userId} style={styles.holderRow}>
+                <Pressable
+                  key={h.userId}
+                  onPress={() => router.push(`/u/${encodeURIComponent(h.username)}`)}
+                  style={({ pressed }) => [
+                    styles.holderRow,
+                    pressed ? styles.holderRowPressed : null,
+                  ]}
+                >
                   <Text style={styles.holderName}>
                     @{h.username}
                     {h.isCreator ? <Text style={styles.creatorBadge}> CREATOR</Text> : null}
                   </Text>
                   <Text style={styles.holderPct}>{formatPctOfSupply(h.pctOfSupply)}</Text>
-                </View>
+                </Pressable>
               ))}
             </View>
           )}
@@ -226,7 +233,14 @@ export default function StockDetailScreen() {
               {recentTrades.slice(0, 20).map((t) => {
                 const isBuy = t.type === 'BUY';
                 return (
-                  <View key={t.id} style={styles.tradeRow}>
+                  <Pressable
+                    key={t.id}
+                    onPress={() => router.push(`/u/${encodeURIComponent(t.username)}`)}
+                    style={({ pressed }) => [
+                      styles.tradeRow,
+                      pressed ? styles.tradeRowPressed : null,
+                    ]}
+                  >
                     <Text style={styles.tradeUser}>@{t.username}</Text>
                     <View
                       style={[styles.tradePill, isBuy ? styles.tradePillBuy : styles.tradePillSell]}
@@ -241,7 +255,7 @@ export default function StockDetailScreen() {
                       </Text>
                     </View>
                     <Text style={styles.tradeAmount}>{formatDollars(t.totalCents)}</Text>
-                  </View>
+                  </Pressable>
                 );
               })}
             </View>
@@ -281,6 +295,7 @@ function Identity({
   isTrending: boolean;
   creator: StockDetailResponse['creator'];
 }) {
+  const router = useRouter();
   const { stock } = detail;
   const tinted = stockNameColor({
     customImageUrl: stock.customImageUrl,
@@ -301,7 +316,16 @@ function Identity({
           <View style={styles.statusRow}>
             <Text style={styles.statusText}>
               {stock.status === 'LISTED' ? 'Listed' : 'Active'}
-              {creator ? `  ·  by @${creator.username}` : ''}
+              {creator ? '  ·  by ' : ''}
+              {creator ? (
+                <Text
+                  style={styles.creatorLink}
+                  onPress={() => router.push(`/u/${encodeURIComponent(creator.username)}`)}
+                  suppressHighlighting
+                >
+                  @{creator.username}
+                </Text>
+              ) : null}
             </Text>
             {isTrending ? (
               <View style={styles.trendingPill}>
@@ -472,6 +496,7 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
     color: colors.textSecondary,
   },
+  creatorLink: { color: colors.textPrimary, fontWeight: '700' },
   trendingPill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -566,7 +591,14 @@ const styles = StyleSheet.create({
     color: colors.danger,
     fontWeight: '700',
   },
-  holderRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 4 },
+  holderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingVertical: 6,
+    paddingHorizontal: 4,
+    borderRadius: radius.sm,
+  },
+  holderRowPressed: { backgroundColor: colors.surfaceElev },
   holderName: { fontFamily: 'Menlo', color: colors.textPrimary, fontSize: 13 },
   creatorBadge: {
     fontFamily: 'Menlo',
@@ -577,7 +609,15 @@ const styles = StyleSheet.create({
   },
   holderPct: { fontFamily: 'Menlo', color: colors.textSecondary, fontSize: 13 },
 
-  tradeRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: 4 },
+  tradeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingVertical: 6,
+    paddingHorizontal: 4,
+    borderRadius: radius.sm,
+  },
+  tradeRowPressed: { backgroundColor: colors.surfaceElev },
   tradeUser: { fontFamily: 'Menlo', fontSize: 13, color: colors.textPrimary, flex: 1 },
   tradePill: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 },
   tradePillBuy: { backgroundColor: withAlpha(colors.success, 0.2) },
