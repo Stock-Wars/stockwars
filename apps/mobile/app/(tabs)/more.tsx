@@ -32,8 +32,6 @@ export default function MoreTab() {
     <View style={styles.root}>
       <Header title="More" />
       <ScrollView contentContainerStyle={styles.scroll}>
-        <Text style={styles.h1}>More</Text>
-
         <Section label="Play">
           <Row
             icon={Trophy}
@@ -51,10 +49,10 @@ export default function MoreTab() {
           />
           <Row
             icon={ShoppingBag}
+            tint="lime"
             label="Shop"
             sub="Currency packs + VIP membership"
-            soon
-            onPress={() => {}}
+            onPress={() => router.push('/shop')}
             isLast
           />
         </Section>
@@ -157,14 +155,6 @@ function Row({
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.background },
   scroll: { padding: spacing.lg, paddingBottom: spacing['3xl'], gap: spacing.lg },
-
-  h1: {
-    color: colors.textPrimary,
-    fontSize: 34,
-    fontWeight: '800',
-    letterSpacing: -0.5,
-    marginBottom: spacing.xs,
-  },
 
   sectionLabel: {
     fontFamily: 'Menlo',

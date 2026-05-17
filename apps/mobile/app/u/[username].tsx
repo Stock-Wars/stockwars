@@ -14,7 +14,9 @@ import { Avatar } from '../../src/components/Avatar';
 import { MonthlyStocksBar } from '../../src/components/MonthlyStocksBar';
 import { OrbitLoaderScreen } from '../../src/components/OrbitLoader';
 import { ProfileStatsRow } from '../../src/components/ProfileStatsRow';
+import { ShareButton } from '../../src/components/ShareButton';
 import { withAlpha } from '../../src/lib/colors';
+import { siteOrigin } from '../../src/lib/site-origin';
 import { colors, radius, spacing } from '../../src/lib/theme';
 import { useDeferredLoading } from '../../src/lib/use-deferred-loading';
 import { usePublicProfile } from '../../src/lib/use-public-profile';
@@ -78,7 +80,14 @@ export default function PublicProfileScreen() {
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
       <Stack.Screen options={{ headerShown: false }} />
-      <TopChrome onBack={() => router.back()} subtitle={`@${profile.username}`} />
+      <TopChrome
+        onBack={() => router.back()}
+        subtitle={`@${profile.username}`}
+        shareProfile={{
+          username: profile.username,
+          netWorthCents: profile.stats.netWorthCents,
+        }}
+      />
       <ScrollView
         contentContainerStyle={styles.scroll}
         refreshControl={
@@ -250,7 +259,15 @@ function TradesSection({ trades }: { trades: PublicUserTradesResponse['trades'] 
   );
 }
 
-function TopChrome({ onBack, subtitle }: { onBack: () => void; subtitle: string | null }) {
+function TopChrome({
+  onBack,
+  subtitle,
+  shareProfile,
+}: {
+  onBack: () => void;
+  subtitle: string | null;
+  shareProfile?: { username: string; netWorthCents: string } | null;
+}) {
   return (
     <View style={styles.chrome}>
       <Pressable onPress={onBack} hitSlop={10} style={styles.chromeBtn} accessibilityLabel="Back">
@@ -259,7 +276,20 @@ function TopChrome({ onBack, subtitle }: { onBack: () => void; subtitle: string 
       <Text style={styles.chromeHandle} numberOfLines={1}>
         {subtitle ?? 'Profile'}
       </Text>
-      <View style={styles.chromeBtn} />
+      <View style={styles.chromeBtn}>
+        {shareProfile ? (
+          <ShareButton
+            message={{
+              context: 'profile',
+              data: {
+                username: shareProfile.username,
+                netWorthCents: shareProfile.netWorthCents,
+                url: `${siteOrigin()}/u/${encodeURIComponent(shareProfile.username)}`,
+              },
+            }}
+          />
+        ) : null}
+      </View>
     </View>
   );
 }

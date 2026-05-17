@@ -3,8 +3,10 @@ import { useRouter } from 'expo-router';
 import { Eye, Flame, Heart } from 'lucide-react-native';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { withAlpha } from '../lib/colors';
+import { siteOrigin } from '../lib/site-origin';
 import { colors, radius, spacing } from '../lib/theme';
 import { ChangeBadge } from './ChangeBadge';
+import { ShareButton } from './ShareButton';
 import { StockImage, stockNameColor } from './StockImage';
 
 type Props = {
@@ -33,105 +35,132 @@ export function StockCard({ item, onPress }: Props) {
     customColorPrimary: item.customColorPrimary,
     customColorAccent: item.customColorAccent,
   });
+  const shareUrl = `${siteOrigin()}/s/${encodeURIComponent(item.ticker)}`;
   return (
-    <Pressable
-      onPress={() => {
-        onPress?.();
-        router.push(`/s/${encodeURIComponent(item.ticker)}`);
-      }}
-      style={({ pressed }) => [styles.card, pressed ? styles.cardPressed : null]}
-      accessibilityRole="button"
-      accessibilityLabel={`${item.displayName} ${item.ticker}`}
-    >
-      <View style={styles.headerRow}>
-        <StockImage
-          ticker={item.ticker}
-          customImageUrl={item.customImageUrl}
-          customColorPrimary={item.customColorPrimary}
-          customColorAccent={item.customColorAccent}
-          size={56}
+    <View style={styles.cardWrap}>
+      {/* Share button is absolutely positioned in the card's
+          top-right so its tap zone is outside the Pressable's. */}
+      <View style={styles.shareSlot} pointerEvents="box-none">
+        <ShareButton
+          message={{
+            context: 'stock',
+            data: {
+              ticker: item.ticker,
+              change24hBps: item.change24hBps,
+              url: shareUrl,
+            },
+          }}
         />
-        <View style={styles.titleCol}>
-          <Text style={[styles.name, tintedName ? { color: tintedName } : null]} numberOfLines={2}>
-            {item.displayName}
-          </Text>
-          <Text style={styles.meta} numberOfLines={1}>
-            ${item.ticker}
-            {item.isVerified ? '  ✓' : ''}
-            <Text style={styles.metaDim}> · </Text>
-            <Text
-              style={styles.metaLink}
-              onPress={(e) => {
-                // Stop the parent card press so tapping the username
-                // routes to the creator's profile instead of opening
-                // the stock — mirrors web's nested role="link".
-                e.stopPropagation();
-                router.push(`/u/${encodeURIComponent(item.creatorUsername)}`);
-              }}
-              suppressHighlighting
-            >
-              @{item.creatorUsername}
-            </Text>
-          </Text>
-          {item.isTrending || item.listedAt ? (
-            <View style={styles.badgeRow}>
-              {item.isTrending ? (
-                <View style={[styles.badge, styles.trending]}>
-                  <Flame size={9} color={colors.primary} strokeWidth={2.25} />
-                  <Text style={[styles.badgeText, { color: colors.primary }]}>Trending</Text>
-                </View>
-              ) : null}
-              {item.listedAt ? (
-                <View style={[styles.badge, styles.listed]}>
-                  <Text style={[styles.badgeText, { color: colors.goldAccent }]}>Listed</Text>
-                </View>
-              ) : null}
-            </View>
-          ) : null}
-        </View>
       </View>
-
-      <View style={styles.priceRow}>
-        <View>
-          <Text style={styles.dim}>Price</Text>
-          <Text style={styles.price}>{formatPrice(item.currentPriceCentiCents)}</Text>
-        </View>
-        <ChangeBadge bps={item.change24hBps} />
-      </View>
-
-      <View style={styles.statsRow}>
-        <View style={styles.statCell}>
-          <Text style={styles.dim}>24h volume</Text>
-          <Text style={styles.stat}>{formatDollars(item.volume24hCents, { compact: true })}</Text>
-        </View>
-        <View style={styles.statCell}>
-          <Text style={styles.dim}>Holders</Text>
-          <Text style={styles.stat}>{item.holders}</Text>
-        </View>
-      </View>
-
-      <View style={styles.footer}>
-        <View style={styles.footerLeft}>
-          <Heart
-            size={14}
-            color={item.viewerLiked ? colors.primary : colors.textSecondary}
-            fill={item.viewerLiked ? colors.primary : 'transparent'}
-            strokeWidth={2.25}
+      <Pressable
+        onPress={() => {
+          onPress?.();
+          router.push(`/s/${encodeURIComponent(item.ticker)}`);
+        }}
+        style={({ pressed }) => [styles.card, pressed ? styles.cardPressed : null]}
+        accessibilityRole="button"
+        accessibilityLabel={`${item.displayName} ${item.ticker}`}
+      >
+        <View style={styles.headerRow}>
+          <StockImage
+            ticker={item.ticker}
+            customImageUrl={item.customImageUrl}
+            customColorPrimary={item.customColorPrimary}
+            customColorAccent={item.customColorAccent}
+            size={56}
           />
-          <Text style={[styles.footerText, item.viewerLiked ? styles.footerTextLime : null]}>
-            {item.likeCount}
-          </Text>
+          <View style={styles.titleCol}>
+            <Text
+              style={[styles.name, tintedName ? { color: tintedName } : null]}
+              numberOfLines={2}
+            >
+              {item.displayName}
+            </Text>
+            <Text style={styles.meta} numberOfLines={1}>
+              ${item.ticker}
+              {item.isVerified ? '  ✓' : ''}
+              <Text style={styles.metaDim}> · </Text>
+              <Text
+                style={styles.metaLink}
+                onPress={(e) => {
+                  // Stop the parent card press so tapping the username
+                  // routes to the creator's profile instead of opening
+                  // the stock — mirrors web's nested role="link".
+                  e.stopPropagation();
+                  router.push(`/u/${encodeURIComponent(item.creatorUsername)}`);
+                }}
+                suppressHighlighting
+              >
+                @{item.creatorUsername}
+              </Text>
+            </Text>
+            {item.isTrending || item.listedAt ? (
+              <View style={styles.badgeRow}>
+                {item.isTrending ? (
+                  <View style={[styles.badge, styles.trending]}>
+                    <Flame size={9} color={colors.primary} strokeWidth={2.25} />
+                    <Text style={[styles.badgeText, { color: colors.primary }]}>Trending</Text>
+                  </View>
+                ) : null}
+                {item.listedAt ? (
+                  <View style={[styles.badge, styles.listed]}>
+                    <Text style={[styles.badgeText, { color: colors.goldAccent }]}>Listed</Text>
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+          </View>
         </View>
-        <View style={styles.footerLeft}>
-          <Eye size={12} color={colors.textSecondary} strokeWidth={2.25} />
-          <Text style={styles.footerText}>{item.viewerCount}</Text>
+
+        <View style={styles.priceRow}>
+          <View>
+            <Text style={styles.dim}>Price</Text>
+            <Text style={styles.price}>{formatPrice(item.currentPriceCentiCents)}</Text>
+          </View>
+          <ChangeBadge bps={item.change24hBps} />
         </View>
-      </View>
-    </Pressable>
+
+        <View style={styles.statsRow}>
+          <View style={styles.statCell}>
+            <Text style={styles.dim}>24h volume</Text>
+            <Text style={styles.stat}>{formatDollars(item.volume24hCents, { compact: true })}</Text>
+          </View>
+          <View style={styles.statCell}>
+            <Text style={styles.dim}>Holders</Text>
+            <Text style={styles.stat}>{item.holders}</Text>
+          </View>
+        </View>
+
+        <View style={styles.footer}>
+          <View style={styles.footerLeft}>
+            <Heart
+              size={14}
+              color={item.viewerLiked ? colors.primary : colors.textSecondary}
+              fill={item.viewerLiked ? colors.primary : 'transparent'}
+              strokeWidth={2.25}
+            />
+            <Text style={[styles.footerText, item.viewerLiked ? styles.footerTextLime : null]}>
+              {item.likeCount}
+            </Text>
+          </View>
+          <View style={styles.footerLeft}>
+            <Eye size={12} color={colors.textSecondary} strokeWidth={2.25} />
+            <Text style={styles.footerText}>{item.viewerCount}</Text>
+          </View>
+        </View>
+      </Pressable>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  cardWrap: { position: 'relative' },
+  shareSlot: {
+    position: 'absolute',
+    top: 12,
+    right: 12,
+    zIndex: 10,
+  },
   card: {
     backgroundColor: colors.surface,
     borderRadius: radius.lg,

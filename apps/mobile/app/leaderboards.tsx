@@ -15,7 +15,9 @@ import { Avatar } from '../src/components/Avatar';
 import { ChangeBadge } from '../src/components/ChangeBadge';
 import { OrbitLoaderMini, OrbitLoaderScreen } from '../src/components/OrbitLoader';
 import { Segmented } from '../src/components/Segmented';
+import { ShareButton } from '../src/components/ShareButton';
 import { withAlpha } from '../src/lib/colors';
+import { siteOrigin } from '../src/lib/site-origin';
 import { colors, radius, spacing } from '../src/lib/theme';
 import { useDeferredLoading } from '../src/lib/use-deferred-loading';
 import { type LeaderboardTab, useLeaderboard } from '../src/lib/use-leaderboard';
@@ -48,7 +50,18 @@ export default function LeaderboardsScreen() {
           <ChevronLeft color={colors.textPrimary} size={26} strokeWidth={2.25} />
         </Pressable>
         <Text style={styles.chromeTitle}>Leaderboards</Text>
-        <View style={styles.chromeBtn} />
+        <View style={styles.chromeBtn}>
+          <ShareButton
+            message={{
+              context: 'leaderboard',
+              data: {
+                rank: 0,
+                category: 'all',
+                url: `${siteOrigin()}/leaderboards`,
+              },
+            }}
+          />
+        </View>
       </View>
       <View style={styles.controls}>
         <View style={styles.segments}>

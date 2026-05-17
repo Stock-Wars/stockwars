@@ -1,29 +1,27 @@
-import { useClerk } from '@clerk/clerk-expo';
 import type { PublicProfile } from '@stockwars/api-client';
 import { formatDollars } from '@stockwars/api-client';
 import { Stack, useRouter } from 'expo-router';
 import {
-  Bell,
   ChevronLeft,
-  ChevronRight,
-  LogOut,
-  type LucideIcon,
   Settings as SettingsIcon,
   Share2,
   TriangleAlert,
-  UserPen,
   UserPlus,
 } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Avatar } from '../../src/components/Avatar';
 import { MonthlyStocksBar } from '../../src/components/MonthlyStocksBar';
 import { OrbitLoaderScreen } from '../../src/components/OrbitLoader';
 import { ProfileStatsRow } from '../../src/components/ProfileStatsRow';
+import { ShareButton } from '../../src/components/ShareButton';
 import { useApi } from '../../src/lib/api';
 import { withAlpha } from '../../src/lib/colors';
 import { useSession } from '../../src/lib/session';
+import { siteOrigin } from '../../src/lib/site-origin';
+// useClerk used to live here for the sign-out flow; now that lives
+// exclusively in /settings, so the import isn't needed.
 import { colors, radius, spacing } from '../../src/lib/theme';
 import { useDeferredLoading } from '../../src/lib/use-deferred-loading';
 
@@ -45,12 +43,10 @@ export default function ProfileScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { state, reload } = useSession();
-  const { signOut } = useClerk();
   const api = useApi();
 
   const [publicProfile, setPublicProfile] = useState<PublicProfile | null>(null);
   const [publicLoading, setPublicLoading] = useState(true);
-  const [signingOut, setSigningOut] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
   const username = state.kind === 'ready' ? state.user.username : null;
@@ -79,33 +75,6 @@ export default function ProfileScreen() {
     } finally {
       setRefreshing(false);
     }
-  }
-
-  async function handleSignOut() {
-    // iOS-style confirm so a stray tap doesn't blow up the session
-    // — Clerk sign-out also drops the keychain JWT, which means the
-    // user re-provisions as a fresh guest on the next launch.
-    Alert.alert(
-      'Sign out?',
-      'You can sign back in any time. A new guest session will start until you do.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Sign out',
-          style: 'destructive',
-          onPress: async () => {
-            setSigningOut(true);
-            try {
-              await signOut();
-              router.replace('/');
-            } catch (err) {
-              console.error('[stockwars] sign out failed', err);
-              setSigningOut(false);
-            }
-          },
-        },
-      ],
-    );
   }
 
   const isLoading =
@@ -148,7 +117,10 @@ export default function ProfileScreen() {
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
       <Stack.Screen options={{ headerShown: false }} />
-      <TopChrome onBack={() => router.back()} />
+      <TopChrome
+        onBack={() => router.back()}
+        shareProfile={{ username: user.username, netWorthCents }}
+      />
       <ScrollView
         contentContainerStyle={styles.scroll}
         refreshControl={
@@ -278,31 +250,22 @@ export default function ProfileScreen() {
           </Pressable>
         </View>
 
-        {/* Account section — quick row list for the long tail
-            (edit profile, public profile, sign out). */}
-        <View style={styles.section}>
-          <SectionHeader label="Account" />
-          <Row
-            icon={UserPen}
-            label="Edit profile"
-            soon
-            onPress={() => router.push('/profile/edit')}
-          />
-          <Row icon={Bell} label="Notifications" soon onPress={() => router.push('/settings')} />
-          <Row
-            icon={Share2}
-            label="View public profile"
-            onPress={() => router.push(`/u/${encodeURIComponent(user.username)}`)}
-          />
-          <Row
-            icon={LogOut}
-            label={signingOut ? 'Signing out…' : 'Sign out'}
-            danger
-            disabled={signingOut}
-            onPress={handleSignOut}
-            isLast
-          />
-        </View>
+        {/* The "View public profile" quick-link stays on the
+            profile because it's a one-tap action distinct from
+            settings. Everything else (edit, notifications, sign
+            out, delete) moved fully into /settings — duplicating
+            the row list here was confusing. */}
+        <Pressable
+          onPress={() => router.push(`/u/${encodeURIComponent(user.username)}`)}
+          style={({ pressed }) => [
+            styles.viewPublicBtn,
+            pressed ? styles.viewPublicBtnPressed : null,
+          ]}
+          accessibilityRole="button"
+        >
+          <Share2 color={colors.textPrimary} size={16} strokeWidth={2.25} />
+          <Text style={styles.viewPublicText}>View public profile</Text>
+        </Pressable>
 
         {isGuest ? (
           <View style={styles.actions}>
@@ -336,68 +299,34 @@ export default function ProfileScreen() {
   );
 }
 
-function TopChrome({ onBack }: { onBack: () => void }) {
+function TopChrome({
+  onBack,
+  shareProfile,
+}: {
+  onBack: () => void;
+  shareProfile?: { username: string; netWorthCents: string };
+}) {
   return (
     <View style={styles.chrome}>
       <Pressable onPress={onBack} hitSlop={10} style={styles.chromeBtn} accessibilityLabel="Back">
         <ChevronLeft color={colors.textPrimary} size={26} strokeWidth={2.25} />
       </Pressable>
       <Text style={styles.chromeTitle}>Profile</Text>
-      <View style={styles.chromeBtn} />
-    </View>
-  );
-}
-
-function SectionHeader({ label }: { label: string }) {
-  return (
-    <View style={styles.sectionHeader}>
-      <Text style={styles.dim}>{label}</Text>
-    </View>
-  );
-}
-
-function Row({
-  icon: Icon,
-  label,
-  onPress,
-  soon,
-  danger,
-  disabled,
-  isLast,
-}: {
-  icon: LucideIcon;
-  label: string;
-  onPress: () => void;
-  soon?: boolean;
-  danger?: boolean;
-  disabled?: boolean;
-  isLast?: boolean;
-}) {
-  const tint = danger ? colors.danger : colors.textPrimary;
-  return (
-    <Pressable
-      onPress={onPress}
-      disabled={disabled}
-      style={({ pressed }) => [
-        styles.row,
-        isLast ? null : styles.rowDivider,
-        pressed ? styles.rowPressed : null,
-        disabled ? styles.rowDisabled : null,
-      ]}
-    >
-      <View style={styles.rowIcon}>
-        <Icon color={tint} size={18} strokeWidth={2.25} />
-      </View>
-      <Text style={[styles.rowLabel, { color: tint }]} numberOfLines={1}>
-        {label}
-      </Text>
-      <View style={styles.rowRight}>
-        {soon ? <Text style={styles.rowSoon}>Soon</Text> : null}
-        {!danger ? (
-          <ChevronRight color={colors.textSecondary} size={16} strokeWidth={2.25} />
+      <View style={styles.chromeBtn}>
+        {shareProfile ? (
+          <ShareButton
+            message={{
+              context: 'profile',
+              data: {
+                username: shareProfile.username,
+                netWorthCents: shareProfile.netWorthCents,
+                url: `${siteOrigin()}/u/${encodeURIComponent(shareProfile.username)}`,
+              },
+            }}
+          />
         ) : null}
       </View>
-    </Pressable>
+    </View>
   );
 }
 
@@ -526,46 +455,20 @@ const styles = StyleSheet.create({
   },
   calloutSubDark: { color: colors.background, fontSize: 12, opacity: 0.75 },
 
-  section: {
-    backgroundColor: colors.surface,
-    borderRadius: radius.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
-    overflow: 'hidden',
-  },
-  sectionHeader: {
-    paddingHorizontal: spacing.md,
-    paddingTop: spacing.md,
-    paddingBottom: spacing.sm,
-  },
-  row: {
+  viewPublicBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.md,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.md,
-    minHeight: 52,
-  },
-  rowDivider: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
-  rowPressed: { backgroundColor: colors.surfaceElev },
-  rowDisabled: { opacity: 0.5 },
-  rowIcon: {
-    width: 32,
-    height: 32,
-    borderRadius: radius.full,
-    backgroundColor: colors.surfaceElev,
-    alignItems: 'center',
     justifyContent: 'center',
+    gap: spacing.sm,
+    backgroundColor: colors.surface,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingVertical: spacing.md,
+    minHeight: 48,
   },
-  rowLabel: { flex: 1, fontSize: 15, fontWeight: '600' },
-  rowRight: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
-  rowSoon: {
-    fontFamily: 'Menlo',
-    fontSize: 10,
-    letterSpacing: 0.6,
-    textTransform: 'uppercase',
-    color: colors.textSecondary,
-  },
+  viewPublicBtnPressed: { borderColor: withAlpha(colors.primary, 0.5) },
+  viewPublicText: { color: colors.textPrimary, fontWeight: '700', fontSize: 14 },
 
   actions: { gap: spacing.md },
   primaryBtn: {

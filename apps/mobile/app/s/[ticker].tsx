@@ -13,6 +13,7 @@ import { Dimensions, Pressable, ScrollView, StyleSheet, Text, View } from 'react
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ChangeBadge } from '../../src/components/ChangeBadge';
 import { OrbitLoaderScreen } from '../../src/components/OrbitLoader';
+import { ShareButton } from '../../src/components/ShareButton';
 import { Sparkline } from '../../src/components/Sparkline';
 import { StockComments } from '../../src/components/StockComments';
 import { StockImage, stockNameColor } from '../../src/components/StockImage';
@@ -20,6 +21,7 @@ import { TradePanel } from '../../src/components/TradePanel';
 import { useApi } from '../../src/lib/api';
 import { withAlpha } from '../../src/lib/colors';
 import { useSession } from '../../src/lib/session';
+import { siteOrigin } from '../../src/lib/site-origin';
 import { type StockUpdatePayload, useStockLive } from '../../src/lib/socket';
 import { colors, radius, spacing } from '../../src/lib/theme';
 import { useDeferredLoading } from '../../src/lib/use-deferred-loading';
@@ -167,7 +169,11 @@ export default function StockDetailScreen() {
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
       <Stack.Screen options={{ headerShown: false }} />
-      <TopChrome ticker={stock.ticker} onBack={() => router.back()} />
+      <TopChrome
+        ticker={stock.ticker}
+        onBack={() => router.back()}
+        shareBps={Math.round(priceChangePct * 100)}
+      />
       <ScrollView contentContainerStyle={styles.scroll}>
         <Identity
           detail={detail}
@@ -262,16 +268,35 @@ export default function StockDetailScreen() {
   );
 }
 
-function TopChrome({ ticker, onBack }: { ticker: string; onBack: () => void }) {
+function TopChrome({
+  ticker,
+  onBack,
+  shareBps,
+}: {
+  ticker: string;
+  onBack: () => void;
+  shareBps?: number | null;
+}) {
   return (
     <View style={styles.chrome}>
       <Pressable onPress={onBack} hitSlop={10} style={styles.chromeBtn} accessibilityLabel="Back">
         <ChevronLeft color={colors.textPrimary} size={26} strokeWidth={2.25} />
       </Pressable>
       <Text style={styles.chromeTicker}>${ticker}</Text>
-      {/* Right spacer matches the back button width so the ticker
-          stays optically centered. */}
-      <View style={styles.chromeBtn} />
+      <View style={styles.chromeBtn}>
+        {ticker ? (
+          <ShareButton
+            message={{
+              context: 'stock',
+              data: {
+                ticker,
+                change24hBps: shareBps ?? null,
+                url: `${siteOrigin()}/s/${encodeURIComponent(ticker)}`,
+              },
+            }}
+          />
+        ) : null}
+      </View>
     </View>
   );
 }
