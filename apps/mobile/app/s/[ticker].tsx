@@ -13,6 +13,7 @@ import { Dimensions, Pressable, ScrollView, StyleSheet, Text, View } from 'react
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CandlestickChart } from '../../src/components/CandlestickChart';
 import { ChangeBadge } from '../../src/components/ChangeBadge';
+import { LikeButton } from '../../src/components/LikeButton';
 import { OrbitLoaderScreen } from '../../src/components/OrbitLoader';
 import { ShareButton } from '../../src/components/ShareButton';
 import { StockComments } from '../../src/components/StockComments';
@@ -181,6 +182,20 @@ export default function StockDetailScreen() {
           priceChangeWindow={priceChangeWindow}
           isTrending={isTrending}
           creator={creator}
+          onLikeChange={({ liked, count }) =>
+            setState((prev) =>
+              prev.kind === 'ready'
+                ? {
+                    ...prev,
+                    detail: {
+                      ...prev.detail,
+                      viewerLiked: liked,
+                      stock: { ...prev.detail.stock, likeCount: count },
+                    },
+                  }
+                : prev,
+            )
+          }
         />
 
         <ChartCard candles={candles} priceChangePct={priceChangePct} />
@@ -307,12 +322,14 @@ function Identity({
   priceChangeWindow,
   isTrending,
   creator,
+  onLikeChange,
 }: {
   detail: StockDetailResponse;
   priceChangePct: number;
   priceChangeWindow: '24h' | 'since_launch';
   isTrending: boolean;
   creator: StockDetailResponse['creator'];
+  onLikeChange: (next: { liked: boolean; count: number }) => void;
 }) {
   const router = useRouter();
   const { stock } = detail;
@@ -359,9 +376,17 @@ function Identity({
           <View style={styles.tickerRow}>
             <Text style={styles.tickerText}>${stock.ticker}</Text>
             {stock.isVerified ? <Text style={styles.verified}> ✓</Text> : null}
-            <View style={styles.viewerWrap}>
-              <Eye size={12} color={colors.textSecondary} strokeWidth={2.25} />
-              <Text style={styles.viewerCount}>{stock.viewerCount}</Text>
+            <View style={styles.metricsCluster}>
+              <LikeButton
+                stockId={stock.id}
+                liked={detail.viewerLiked}
+                count={stock.likeCount}
+                onUpdated={onLikeChange}
+              />
+              <View style={styles.viewerWrap}>
+                <Eye size={12} color={colors.textSecondary} strokeWidth={2.25} />
+                <Text style={styles.viewerCount}>{stock.viewerCount}</Text>
+              </View>
             </View>
           </View>
         </View>
@@ -547,7 +572,13 @@ const styles = StyleSheet.create({
   tickerRow: { flexDirection: 'row', alignItems: 'center', marginTop: 6, gap: spacing.sm },
   tickerText: { fontFamily: 'Menlo', fontSize: 14, color: colors.textSecondary },
   verified: { color: colors.primary, fontWeight: '800' },
-  viewerWrap: { flexDirection: 'row', alignItems: 'center', gap: 4, marginLeft: 'auto' },
+  metricsCluster: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    marginLeft: 'auto',
+  },
+  viewerWrap: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   viewerCount: { fontFamily: 'Menlo', fontSize: 11, color: colors.textSecondary },
 
   priceBlock: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between' },

@@ -1,39 +1,111 @@
+import type { ApiClient } from '@stockwars/api-client';
 import * as WebBrowser from 'expo-web-browser';
 import { Platform } from 'react-native';
 
 /**
- * Open a Stripe Checkout URL inside the app via SFSafariViewController
- * (iOS) / Chrome Custom Tabs (Android) — never punting the user out
- * to the system browser. Both surfaces render as a sheet attached to
- * the app, so dismissing them returns the user right back to the
- * screen they were on.
+ * Open a Stripe Checkout URL inside the app. iOS gets a
+ * SFSafariViewController in PAGE_SHEET presentation (a sheet
+ * attached to the app, not a system-modal full-screen browser);
+ * Android gets a brand-tinted Chrome Custom Tab.
  *
- * Why not `openAuthSessionAsync`? That uses ASWebAuthenticationSession,
- * which is designed for OAuth-style auth flows that redirect back to
- * a registered scheme. Our Stripe success URL points at the web app
- * (https://stockwars.app/...) — there's no mobile-scheme deep link
- * for the redirect to consume. `openBrowserAsync` with the page-sheet
- * presentation style hits the sweet spot: in-app feel, real cookies,
- * resolves on user dismissal.
- *
- * On Android the `controlsColor` / `toolbarColor` paint Chrome Custom
- * Tabs to match the Stock Wars chrome so the browser doesn't look
- * like a foreign surface dropped on top of the app.
+ * Returns when the user dismisses the sheet. The caller is
+ * responsible for reconciling the post-checkout state — see
+ * `runCheckoutFlow` which composes opening + polling so the sheet
+ * auto-pops when the webhook lands.
  */
 export async function openInAppCheckout(url: string): Promise<void> {
   await WebBrowser.openBrowserAsync(url, {
-    // iOS page-sheet presentation keeps the chrome attached to the
-    // app rather than the system-modal full-screen browser.
     presentationStyle:
       Platform.OS === 'ios'
         ? WebBrowser.WebBrowserPresentationStyle.PAGE_SHEET
         : WebBrowser.WebBrowserPresentationStyle.OVER_FULL_SCREEN,
-    // Brand the Chrome Custom Tab chrome on Android.
     toolbarColor: '#0A0E1A',
     controlsColor: '#C4FF00',
-    // Show the share + copy-URL in the in-app browser so the user
-    // can hand the receipt link off without leaving the sheet.
     enableBarCollapsing: true,
     showInRecents: false,
   });
+}
+
+/**
+ * Compose `openInAppCheckout` + `confirmPurchaseAfterCheckout` so
+ * the poll runs IN PARALLEL with the browser sheet. The instant
+ * the Stripe webhook credits the user, the poll calls
+ * `WebBrowser.dismissBrowser()` and the sheet pops back to the app
+ * — the user never has to manually leave Stripe's success page on
+ * the web. If the user bails early (taps Done before the webhook),
+ * the poll still runs to completion in the background so the
+ * "Confirming…" overlay can stay up until the entitlement settles.
+ */
+export async function runCheckoutFlow(
+  api: ApiClient,
+  url: string,
+  opts:
+    | { mode: 'vip'; maxWaitMs?: number }
+    | { mode: 'pack'; baselineBalanceCents: bigint; maxWaitMs?: number },
+): Promise<PollResult> {
+  // Kick off both halves. `Promise.allSettled` so a thrown browser
+  // open doesn't cancel the poll, and vice versa.
+  const browserPromise = openInAppCheckout(url);
+  const pollPromise = confirmPurchaseAfterCheckout(api, opts);
+  const [, pollSettled] = await Promise.allSettled([browserPromise, pollPromise]);
+  if (pollSettled.status === 'fulfilled') return pollSettled.value;
+  return 'timed-out';
+}
+
+type PollResult = 'vip-active' | 'pack-credited' | 'timed-out';
+
+/**
+ * After `openInAppCheckout` resolves, poll the server for up to
+ * `maxWaitMs` (default 25s) waiting for the purchase webhook to
+ * land. Used for both:
+ *
+ *   - VIP checkout — poll /api/me and resolve once `isVip === true`.
+ *   - Currency-pack checkout — pass a `baselineBalanceCents` and
+ *     resolve once the cash balance has increased.
+ *
+ * Returns the outcome so the caller can show a success toast vs.
+ * a "still processing — refresh in a minute" fallback.
+ */
+export async function confirmPurchaseAfterCheckout(
+  api: ApiClient,
+  opts:
+    | { mode: 'vip'; maxWaitMs?: number }
+    | { mode: 'pack'; baselineBalanceCents: bigint; maxWaitMs?: number },
+): Promise<PollResult> {
+  const maxWaitMs = opts.maxWaitMs ?? 25_000;
+  const intervalMs = 1500;
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    try {
+      const me = await api.me();
+      if (opts.mode === 'vip') {
+        if (me.user.isVip) {
+          // Pop the Safari sheet as soon as the webhook lands so
+          // the user doesn't have to manually leave Stripe's
+          // success page on the web.
+          try {
+            await WebBrowser.dismissBrowser();
+          } catch {
+            /* already dismissed by the user tapping Done */
+          }
+          return 'vip-active';
+        }
+      } else {
+        const current = BigInt(me.user.cashBalance);
+        if (current > opts.baselineBalanceCents) {
+          try {
+            await WebBrowser.dismissBrowser();
+          } catch {
+            /* already dismissed */
+          }
+          return 'pack-credited';
+        }
+      }
+    } catch (err) {
+      // Transient — keep polling; the webhook may still land.
+      console.warn('[stockwars] post-checkout /me poll failed', err);
+    }
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  return 'timed-out';
 }

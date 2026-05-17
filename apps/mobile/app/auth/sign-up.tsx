@@ -138,7 +138,7 @@ export default function SignUpScreen() {
           {stage === 'form' ? (
             <>
               <View style={styles.heading}>
-                <Text style={styles.title}>Claim your account.</Text>
+                <Text style={styles.title}>Sign up to save your progress.</Text>
                 <Text style={styles.subtitle}>
                   Lock in your balance and stocks so you don't lose them when you switch devices.
                 </Text>

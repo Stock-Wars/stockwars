@@ -138,7 +138,7 @@ export default function ProfileScreen() {
             onPress={() => router.push('/auth/sign-up')}
             accessibilityRole="button"
           >
-            <Text style={styles.claimTitle}>Claim your account</Text>
+            <Text style={styles.claimTitle}>Sign up to save your progress</Text>
             <Text style={styles.claimCopy}>
               Lock in your balance, stocks, and streak so you don't lose them when you switch
               devices.
@@ -276,7 +276,7 @@ export default function ProfileScreen() {
               ]}
               onPress={() => router.push('/auth/sign-up')}
             >
-              <Text style={styles.primaryBtnText}>Claim your account</Text>
+              <Text style={styles.primaryBtnText}>Sign up to save your progress</Text>
             </Pressable>
             <Pressable
               style={({ pressed }) => [

@@ -42,15 +42,24 @@ export function CandlestickChart({ candles, width, height, style }: Props) {
     const innerH = height - padTop - padBottom;
     const yFor = (price: number) => padTop + innerH - ((price - min) / range) * innerH;
 
-    // Candle width: divide the chart by N candles, reserve ~30% as
-    // inter-candle gap. Cap min/max so 5 candles aren't 80px wide
-    // and 500 candles aren't sub-pixel slivers.
-    const slot = width / candles.length;
-    const candleW = Math.max(2, Math.min(14, slot * 0.7));
-    const wickW = Math.max(1, candleW * 0.12);
+    // Candle layout: fixed 2px inter-candle gap, body width adapts
+    // to fill the chart but caps at 16px so a 4-candle chart doesn't
+    // render four 80px monoliths separated by huge empty slots
+    // (previous slot-based layout collapsed at low candle counts).
+    // Cluster is centered horizontally, so sparse-data charts read
+    // as "a few candles in the middle" rather than "candles in the
+    // top-left, void everywhere else."
+    const gap = 2;
+    const filledW =
+      candles.length > 0 ? (width - (candles.length - 1) * gap) / candles.length : width;
+    const candleW = Math.max(3, Math.min(16, filledW));
+    const wickW = Math.max(1.5, candleW * 0.18);
+    const stride = candleW + gap;
+    const usedWidth = candles.length * stride - gap;
+    const startX = (width - usedWidth) / 2;
 
     const rectsList = candles.map((c, i) => {
-      const cx = slot * i + slot / 2;
+      const cx = startX + i * stride + candleW / 2;
       const bullish = c.close >= c.open;
       const top = yFor(Math.max(c.open, c.close));
       const bottom = yFor(Math.min(c.open, c.close));
@@ -66,7 +75,7 @@ export function CandlestickChart({ candles, width, height, style }: Props) {
     });
 
     const wicksList = candles.map((c, i) => {
-      const cx = slot * i + slot / 2;
+      const cx = startX + i * stride + candleW / 2;
       const bullish = c.close >= c.open;
       return {
         key: `${c.time}`,

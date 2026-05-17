@@ -20,6 +20,7 @@ import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { NotificationsSection } from '../../src/components/NotificationsSection';
 import { OrbitLoaderMini, OrbitLoaderScreen } from '../../src/components/OrbitLoader';
+import { VipPromptModal } from '../../src/components/VipPromptModal';
 import { useApi } from '../../src/lib/api';
 import { withAlpha } from '../../src/lib/colors';
 import { openInAppCheckout } from '../../src/lib/in-app-checkout';
@@ -53,6 +54,7 @@ export default function SettingsScreen() {
   const [purchases, setPurchases] = useState<PurchaseRow[]>([]);
   const [loadingBilling, setLoadingBilling] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [vipPromptOpen, setVipPromptOpen] = useState(false);
 
   const loadBilling = useCallback(async () => {
     setLoadingBilling(true);
@@ -130,7 +132,7 @@ export default function SettingsScreen() {
 
   async function handleVipManage() {
     if (!subscription) {
-      router.push('/shop');
+      setVipPromptOpen(true);
       return;
     }
     Alert.alert(
@@ -184,7 +186,7 @@ export default function SettingsScreen() {
           </Text>
           {!isVip ? (
             <Pressable
-              onPress={() => router.push('/shop')}
+              onPress={() => setVipPromptOpen(true)}
               style={({ pressed }) => [styles.unlockBtn, pressed ? styles.unlockBtnPressed : null]}
             >
               <Crown color={colors.background} size={16} strokeWidth={2.5} />
@@ -297,6 +299,7 @@ export default function SettingsScreen() {
           Stock Wars uses play money. 13+ only.{'\n'}support@stockwars.app
         </Text>
       </ScrollView>
+      <VipPromptModal visible={vipPromptOpen} onClose={() => setVipPromptOpen(false)} />
     </View>
   );
 }
@@ -420,7 +423,7 @@ function AccountSection({
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={styles.fieldLabel}>Email</Text>
           <Text style={styles.fieldValue} numberOfLines={1}>
-            {user.email ?? 'No email — claim your account'}
+            {user.email ?? 'No email — sign up to save your progress'}
           </Text>
         </View>
         <Pressable

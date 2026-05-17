@@ -11,10 +11,11 @@ import { useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { OrbitLoaderMini } from '../../src/components/OrbitLoader';
+import { PurchaseConfirmingOverlay } from '../../src/components/PurchaseConfirmingOverlay';
 import { VipPromptModal, VipPromptOpenerButton } from '../../src/components/VipPromptModal';
 import { useApi } from '../../src/lib/api';
 import { withAlpha } from '../../src/lib/colors';
-import { openInAppCheckout } from '../../src/lib/in-app-checkout';
+import { runCheckoutFlow } from '../../src/lib/in-app-checkout';
 import { useSession } from '../../src/lib/session';
 import { colors, radius, spacing } from '../../src/lib/theme';
 
@@ -39,19 +40,36 @@ export default function ShopScreen() {
     null,
   );
   const [vipPromptOpen, setVipPromptOpen] = useState(false);
+  // Set while the post-checkout poller is waiting for the Stripe
+  // webhook to land. Renders the full-screen "Confirming…" overlay
+  // so the user isn't dropped on a stale Shop screen with no feedback.
+  const [confirming, setConfirming] = useState<'vip' | 'pack' | null>(null);
 
   async function purchasePack(tier: CurrencyPackTier) {
     if (busyTier) return;
     setBusyTier(tier);
+    const baselineCents =
+      session.state.kind === 'ready' ? BigInt(session.state.user.cashBalance) : 0n;
     try {
       const { url } = await api.startCurrencyPackCheckout(tier);
-      // In-app SFSafariViewController (iOS) / Chrome Custom Tab
-      // (Android) — checkout never punts the user to the system
-      // browser. Resolves when they dismiss the sheet; by that point
-      // the Stripe webhook has either credited the grant or the
-      // user bailed. Reload /me either way.
-      await openInAppCheckout(url);
+      setConfirming('pack');
+      // runCheckoutFlow opens the in-app browser AND polls /me in
+      // parallel. The instant the Stripe webhook credits the cash,
+      // the poll auto-dismisses the Safari sheet so the user
+      // doesn't have to manually leave the web success page.
+      const result = await runCheckoutFlow(api, url, {
+        mode: 'pack',
+        baselineBalanceCents: baselineCents,
+      });
       await session.reload();
+      if (result === 'pack-credited') {
+        Alert.alert('Cash added!', 'Your balance is updated. Trade away.');
+      } else if (result === 'timed-out') {
+        Alert.alert(
+          'Still processing',
+          "We didn't see the credit land yet. Pull to refresh in a minute — Stripe sometimes takes a beat.",
+        );
+      }
     } catch (err) {
       console.error('[stockwars] currency pack checkout failed', err);
       Alert.alert(
@@ -60,6 +78,7 @@ export default function ShopScreen() {
       );
     } finally {
       setBusyTier(null);
+      setConfirming(null);
     }
   }
 
@@ -69,13 +88,23 @@ export default function ShopScreen() {
     setBusyTier(key);
     try {
       const { url } = await api.startVipCheckout(plan);
-      await openInAppCheckout(url);
+      setConfirming('vip');
+      const result = await runCheckoutFlow(api, url, { mode: 'vip' });
       await session.reload();
+      if (result === 'vip-active') {
+        Alert.alert('VIP active!', 'Clans, custom stocks, 1% fees — all unlocked.');
+      } else if (result === 'timed-out') {
+        Alert.alert(
+          'Still processing',
+          'Stripe is taking a beat to confirm. Your VIP will activate as soon as the webhook lands — pull to refresh in a minute.',
+        );
+      }
     } catch (err) {
       console.error('[stockwars] vip checkout failed', err);
       Alert.alert('Could not start checkout', 'Try again in a moment.');
     } finally {
       setBusyTier(null);
+      setConfirming(null);
     }
   }
 
@@ -176,6 +205,7 @@ export default function ShopScreen() {
         </Text>
       </ScrollView>
       <VipPromptModal visible={vipPromptOpen} onClose={() => setVipPromptOpen(false)} />
+      <PurchaseConfirmingOverlay visible={confirming !== null} mode={confirming} />
     </View>
   );
 }

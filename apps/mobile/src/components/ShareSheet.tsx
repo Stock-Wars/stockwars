@@ -1,6 +1,8 @@
 import * as Clipboard from 'expo-clipboard';
 import {
+  Check,
   Copy,
+  type LucideIcon,
   Mail,
   MessageCircle,
   MessageSquare,
@@ -9,7 +11,17 @@ import {
   X,
 } from 'lucide-react-native';
 import { useState } from 'react';
-import { Alert, Linking, Modal, Pressable, Share, StyleSheet, Text, View } from 'react-native';
+import {
+  Alert,
+  Linking,
+  Modal,
+  Pressable,
+  ScrollView,
+  Share,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { withAlpha } from '../lib/colors';
 import { colors, radius, spacing } from '../lib/theme';
@@ -26,17 +38,27 @@ type Props = {
   onClose: () => void;
 };
 
+type Target = {
+  key: string;
+  label: string;
+  icon: LucideIcon;
+  /** Brand-tinted icon background — keeps the row visually rich
+   *  even on simulator where the actual third-party apps don't
+   *  exist. Pass a hex from `colors` or a literal channel color. */
+  tint: string;
+  onPress: () => void | Promise<void>;
+};
+
 /**
- * Custom share sheet. The plain RN `Share.share` opens the OS share
- * sheet, which on a simulator typically shows only Reminders + a few
- * Apple-default apps — not enough to feel like "share to anywhere".
- * This custom sheet exposes explicit Copy / Messages / Mail /
- * Twitter / Discord targets via native URL schemes (sms:, mailto:,
- * twitter://, discord://) AND keeps a "More options" tile that hands
- * off to the OS share sheet for everything else.
+ * Share sheet, redesigned. Previously: a 3×2 grid of huge identical
+ * tiles that ate half the screen and read as a wall of square
+ * buttons. Now: a horizontally scrollable row of compact circular
+ * targets, each with its own brand-tinted icon, plus a separate
+ * Copy-link pill at the top for the most common action.
  *
- * URL schemes that aren't installed silently fall back to the OS
- * share sheet, so the user never hits a dead end.
+ * Why scrollable: it's the iOS Messages share-affordance pattern,
+ * and it cleanly handles adding more targets later without
+ * wrapping or pushing the cancel button off-screen.
  */
 export function ShareSheet({ visible, message, onClose }: Props) {
   const insets = useSafeAreaInsets();
@@ -69,11 +91,7 @@ export function ShareSheet({ visible, message, onClose }: Props) {
   async function openNative() {
     try {
       await Share.share(
-        {
-          message: `${message.body}`,
-          url: message.url,
-          title: message.subject ?? 'Stock Wars',
-        },
+        { message: message.body, url: message.url, title: message.subject ?? 'Stock Wars' },
         { subject: message.subject ?? 'Stock Wars', dialogTitle: 'Share to' },
       );
       onClose();
@@ -84,35 +102,60 @@ export function ShareSheet({ visible, message, onClose }: Props) {
     }
   }
 
-  // URL schemes for one-tap targets.
-  const smsBody = encodeURIComponent(`${message.body}`);
-  const smsHref = `sms:&body=${smsBody}`;
+  // URL schemes per channel. iMessage prefills via `sms:&body=`,
+  // Mail via `mailto:?subject=&body=`, Twitter via the deep-link
+  // intent. Each scheme falls back to the OS share sheet if the
+  // app isn't installed.
+  const smsHref = `sms:&body=${encodeURIComponent(message.body)}`;
   const mailHref = `mailto:?subject=${encodeURIComponent(message.subject ?? 'Stock Wars')}&body=${encodeURIComponent(message.body)}`;
-  const twitterIntent = `https://twitter.com/intent/tweet?text=${encodeURIComponent(`${message.body}`)}`;
-  // Discord doesn't have a "share intent" URL scheme; we fall back to
-  // the native share sheet which usually has Discord on a real device.
-  const targets = [
-    { key: 'copy', label: copied ? 'Copied!' : 'Copy link', icon: Copy, onPress: copy },
+  const twitterHref = `twitter://post?message=${encodeURIComponent(message.body)}`;
+  const whatsappHref = `whatsapp://send?text=${encodeURIComponent(message.body)}`;
+  const telegramHref = `tg://msg?text=${encodeURIComponent(message.body)}`;
+
+  const targets: Target[] = [
     {
       key: 'messages',
       label: 'Messages',
       icon: MessageSquare,
+      tint: '#34D399',
       onPress: () => openScheme(smsHref),
     },
-    { key: 'mail', label: 'Mail', icon: Mail, onPress: () => openScheme(mailHref) },
+    {
+      key: 'mail',
+      label: 'Mail',
+      icon: Mail,
+      tint: '#60A5FA',
+      onPress: () => openScheme(mailHref),
+    },
     {
       key: 'twitter',
-      label: 'Twitter / X',
+      label: 'X',
       icon: MessageCircle,
-      onPress: () => openScheme(`twitter://post?message=${encodeURIComponent(message.body)}`, true),
+      tint: '#F2F4FF',
+      onPress: () => openScheme(twitterHref),
+    },
+    {
+      key: 'whatsapp',
+      label: 'WhatsApp',
+      icon: MessageCircle,
+      tint: '#25D366',
+      onPress: () => openScheme(whatsappHref),
+    },
+    {
+      key: 'telegram',
+      label: 'Telegram',
+      icon: MessageCircle,
+      tint: '#229ED9',
+      onPress: () => openScheme(telegramHref),
     },
     {
       key: 'more',
-      label: 'More options',
+      label: 'More',
       icon: MoreHorizontal,
+      tint: colors.textSecondary,
       onPress: openNative,
     },
-  ] as const;
+  ];
 
   return (
     <Modal
@@ -127,25 +170,55 @@ export function ShareSheet({ visible, message, onClose }: Props) {
           onPress={(e) => e.stopPropagation()}
           style={[styles.sheet, { paddingBottom: insets.bottom + spacing.md }]}
         >
+          <View style={styles.dragHandle} />
+
           <View style={styles.header}>
-            <View style={styles.dragHandle} />
-            <View style={styles.headerRow}>
+            <View style={{ flex: 1, minWidth: 0 }}>
               <Text style={styles.title}>Share</Text>
-              <Pressable
-                onPress={onClose}
-                hitSlop={10}
-                style={styles.closeBtn}
-                accessibilityLabel="Close"
-              >
-                <X color={colors.textPrimary} size={20} strokeWidth={2.25} />
-              </Pressable>
+              <Text style={styles.urlPreview} numberOfLines={1}>
+                {message.url.replace(/^https?:\/\//, '')}
+              </Text>
             </View>
-            <Text style={styles.linkPreview} numberOfLines={1}>
-              {message.url}
-            </Text>
+            <Pressable
+              onPress={onClose}
+              hitSlop={10}
+              style={styles.closeBtn}
+              accessibilityLabel="Close"
+            >
+              <X color={colors.textPrimary} size={18} strokeWidth={2.25} />
+            </Pressable>
           </View>
 
-          <View style={styles.grid}>
+          {/* Copy-link pill — the most common action gets the widest
+              tap zone and its own row. */}
+          <Pressable
+            onPress={copy}
+            style={({ pressed }) => [
+              styles.copyPill,
+              copied ? styles.copyPillSuccess : null,
+              pressed && !copied ? styles.copyPillPressed : null,
+            ]}
+          >
+            <View style={[styles.copyIcon, copied ? styles.copyIconDone : null]}>
+              {copied ? (
+                <Check color={colors.background} size={16} strokeWidth={2.5} />
+              ) : (
+                <Copy color={colors.textPrimary} size={16} strokeWidth={2.25} />
+              )}
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.copyTitle}>{copied ? 'Copied to clipboard!' : 'Copy link'}</Text>
+              {!copied ? <Text style={styles.copySub}>Share the URL anywhere.</Text> : null}
+            </View>
+          </Pressable>
+
+          {/* Channel targets — horizontally scrollable row. Same
+              affordance pattern as iOS Messages. */}
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.targetsRow}
+          >
             {targets.map((t) => (
               <Pressable
                 key={t.key}
@@ -154,22 +227,28 @@ export function ShareSheet({ visible, message, onClose }: Props) {
                 accessibilityRole="button"
                 accessibilityLabel={t.label}
               >
-                <View style={styles.targetIcon}>
-                  <t.icon color={colors.primary} size={22} strokeWidth={2.25} />
+                <View
+                  style={[
+                    styles.targetIcon,
+                    {
+                      backgroundColor: withAlpha(t.tint, 0.15),
+                      borderColor: withAlpha(t.tint, 0.4),
+                    },
+                  ]}
+                >
+                  <t.icon color={t.tint} size={22} strokeWidth={2.25} />
                 </View>
                 <Text style={styles.targetLabel}>{t.label}</Text>
               </Pressable>
             ))}
-          </View>
+          </ScrollView>
         </Pressable>
       </Pressable>
     </Modal>
   );
 }
 
-/** Standalone share-trigger pill — drop-in for any spot where the
- *  raw ShareButton lived previously. Manages the sheet's open state
- *  internally. */
+/** Pill or chip trigger that manages the sheet open state. */
 export function ShareTrigger({
   message,
   variant = 'chip',
@@ -203,17 +282,13 @@ const styles = StyleSheet.create({
   backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'flex-end' },
   sheet: {
     backgroundColor: colors.background,
-    borderTopLeftRadius: radius.xl,
-    borderTopRightRadius: radius.xl,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
     paddingTop: 8,
     paddingHorizontal: spacing.lg,
+    gap: spacing.md,
   },
-  header: {
-    gap: spacing.xs,
-    paddingBottom: spacing.md,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
-  },
+
   dragHandle: {
     width: 40,
     height: 4,
@@ -222,44 +297,64 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
     marginBottom: spacing.sm,
   },
-  headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  title: { color: colors.textPrimary, fontSize: 18, fontWeight: '800' },
-  closeBtn: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
-  linkPreview: {
+
+  header: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  title: { color: colors.textPrimary, fontSize: 22, fontWeight: '800' },
+  urlPreview: {
     fontFamily: 'Menlo',
     fontSize: 12,
     color: colors.textSecondary,
+    marginTop: 4,
   },
-
-  grid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    paddingTop: spacing.md,
-    gap: spacing.sm,
-    justifyContent: 'space-between',
-  },
-  target: {
-    width: '31%',
-    aspectRatio: 1,
+  closeBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: radius.full,
     backgroundColor: colors.surface,
-    borderRadius: radius.lg,
     borderWidth: 1,
     borderColor: colors.border,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: spacing.xs,
-    paddingHorizontal: spacing.xs,
   },
-  targetPressed: { borderColor: withAlpha(colors.primary, 0.5), opacity: 0.92 },
-  targetIcon: {
-    width: 44,
-    height: 44,
+
+  copyPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.md,
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    minHeight: 60,
+  },
+  copyPillPressed: { borderColor: withAlpha(colors.primary, 0.5) },
+  copyPillSuccess: { backgroundColor: withAlpha(colors.primary, 0.1), borderColor: colors.primary },
+  copyIcon: {
+    width: 36,
+    height: 36,
     borderRadius: radius.full,
-    backgroundColor: withAlpha(colors.primary, 0.12),
+    backgroundColor: colors.surfaceElev,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  targetLabel: { color: colors.textPrimary, fontSize: 12, fontWeight: '700', textAlign: 'center' },
+  copyIconDone: { backgroundColor: colors.primary },
+  copyTitle: { color: colors.textPrimary, fontSize: 14, fontWeight: '700' },
+  copySub: { color: colors.textSecondary, fontSize: 12, marginTop: 2 },
+
+  targetsRow: { gap: spacing.md, paddingVertical: spacing.sm, paddingHorizontal: 2 },
+  target: { alignItems: 'center', gap: 6, width: 64 },
+  targetPressed: { opacity: 0.7, transform: [{ scale: 0.96 }] },
+  targetIcon: {
+    width: 56,
+    height: 56,
+    borderRadius: radius.full,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  targetLabel: { color: colors.textPrimary, fontSize: 11, fontWeight: '600' },
 
   chipTrigger: {
     width: 32,
