@@ -21,6 +21,7 @@ import { siteOrigin } from '../src/lib/site-origin';
 import { colors, radius, spacing } from '../src/lib/theme';
 import { useDeferredLoading } from '../src/lib/use-deferred-loading';
 import { type LeaderboardTab, useLeaderboard } from '../src/lib/use-leaderboard';
+import { useSafeBack } from '../src/lib/use-safe-back';
 
 /**
  * Leaderboards screen. Reached from the More tab → Leaderboards row.
@@ -32,8 +33,8 @@ import { type LeaderboardTab, useLeaderboard } from '../src/lib/use-leaderboard'
  * Header — it's a destination, not a tab home.
  */
 export default function LeaderboardsScreen() {
-  const router = useRouter();
   const insets = useSafeAreaInsets();
+  const onBack = useSafeBack();
   const [tab, setTab] = useState<LeaderboardTab>('traders');
   const [period, setPeriod] = useState<LeaderboardPeriod>('all_time');
 
@@ -41,12 +42,7 @@ export default function LeaderboardsScreen() {
     <View style={[styles.root, { paddingTop: insets.top }]}>
       <Stack.Screen options={{ headerShown: false }} />
       <View style={styles.chrome}>
-        <Pressable
-          onPress={() => router.back()}
-          hitSlop={10}
-          style={styles.chromeBtn}
-          accessibilityLabel="Back"
-        >
+        <Pressable onPress={onBack} hitSlop={10} style={styles.chromeBtn} accessibilityLabel="Back">
           <ChevronLeft color={colors.textPrimary} size={26} strokeWidth={2.25} />
         </Pressable>
         <Text style={styles.chromeTitle}>Leaderboards</Text>

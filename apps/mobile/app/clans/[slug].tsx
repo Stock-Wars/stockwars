@@ -11,6 +11,7 @@ import { useApi } from '../../src/lib/api';
 import { withAlpha } from '../../src/lib/colors';
 import { colors, radius, spacing } from '../../src/lib/theme';
 import { useDeferredLoading } from '../../src/lib/use-deferred-loading';
+import { useSafeBack } from '../../src/lib/use-safe-back';
 
 type State =
   | { kind: 'loading' }
@@ -35,6 +36,7 @@ export default function ClanDetailScreen() {
   const { slug } = useLocalSearchParams<{ slug: string }>();
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const onBack = useSafeBack();
   const api = useApi();
   const [state, setState] = useState<State>({ kind: 'loading' });
   const [busy, setBusy] = useState(false);
@@ -113,7 +115,7 @@ export default function ClanDetailScreen() {
     return (
       <View style={[styles.root, { paddingTop: insets.top }]}>
         <Stack.Screen options={{ headerShown: false }} />
-        <TopChrome onBack={() => router.back()} title="Clan" />
+        <TopChrome onBack={onBack} title="Clan" />
         <View style={styles.center}>
           <Text style={styles.errorText}>
             {state.kind === 'not_found' ? "That clan doesn't exist." : state.message}
@@ -128,7 +130,7 @@ export default function ClanDetailScreen() {
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
       <Stack.Screen options={{ headerShown: false }} />
-      <TopChrome onBack={() => router.back()} title={clan.name} />
+      <TopChrome onBack={onBack} title={clan.name} />
       <ScrollView contentContainerStyle={styles.scroll}>
         <View style={styles.hero}>
           <View style={styles.heroIcon}>

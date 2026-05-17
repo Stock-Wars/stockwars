@@ -35,11 +35,14 @@ export default function TabsLayout() {
           backgroundColor: colors.surface,
           borderTopColor: colors.border,
           borderTopWidth: 1,
-          height: 84,
-          paddingTop: 8,
-          paddingBottom: 24,
+          // Taller tab bar so the lime Create bubble (which floats
+          // up via marginTop: -8) doesn't shove its own "Create"
+          // label into the screen-bottom safe area.
+          height: 92,
+          paddingTop: 10,
+          paddingBottom: 28,
         },
-        tabBarLabelStyle: { fontSize: 10, fontWeight: '600', letterSpacing: 0.4 },
+        tabBarLabelStyle: { fontSize: 10, fontWeight: '600', letterSpacing: 0.4, marginTop: 2 },
       }}
     >
       <Tabs.Screen
@@ -88,9 +91,12 @@ const styles = StyleSheet.create({
     height: 44,
     borderRadius: radius.full,
     backgroundColor: colors.primary,
+    // Float the lime bubble slightly above the tab bar baseline,
+    // but not so high that the "Create" label is clipped by the
+    // safe-area inset. -2 sits the bubble just above the row line.
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: -8,
+    marginTop: -2,
     shadowColor: colors.primary,
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.4,

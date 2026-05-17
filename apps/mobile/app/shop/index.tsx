@@ -5,19 +5,19 @@ import {
   VIP_PRICE_USD_ANNUAL,
   VIP_PRICE_USD_MONTHLY,
 } from '@stockwars/config';
-import { Stack, useRouter } from 'expo-router';
+import { Stack } from 'expo-router';
 import { ChevronLeft, Crown, Sparkles } from 'lucide-react-native';
 import { useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { OrbitLoaderMini } from '../../src/components/OrbitLoader';
-import { PurchaseConfirmingOverlay } from '../../src/components/PurchaseConfirmingOverlay';
 import { VipPromptModal, VipPromptOpenerButton } from '../../src/components/VipPromptModal';
 import { useApi } from '../../src/lib/api';
 import { withAlpha } from '../../src/lib/colors';
-import { runCheckoutFlow } from '../../src/lib/in-app-checkout';
 import { useSession } from '../../src/lib/session';
 import { colors, radius, spacing } from '../../src/lib/theme';
+import { useInAppCheckout } from '../../src/lib/use-in-app-checkout';
+import { useSafeBack } from '../../src/lib/use-safe-back';
 
 /**
  * Shop screen. Lists the seven currency-pack tiers + the two VIP
@@ -32,18 +32,18 @@ import { colors, radius, spacing } from '../../src/lib/theme';
  * dismissal, reload" lifecycle instead of a hosted redirect.
  */
 export default function ShopScreen() {
-  const router = useRouter();
   const insets = useSafeAreaInsets();
+  const onBack = useSafeBack();
   const api = useApi();
   const session = useSession();
   const [busyTier, setBusyTier] = useState<CurrencyPackTier | 'VIP_MONTHLY' | 'VIP_YEARLY' | null>(
     null,
   );
   const [vipPromptOpen, setVipPromptOpen] = useState(false);
-  // Set while the post-checkout poller is waiting for the Stripe
-  // webhook to land. Renders the full-screen "Confirming…" overlay
-  // so the user isn't dropped on a stale Shop screen with no feedback.
-  const [confirming, setConfirming] = useState<'vip' | 'pack' | null>(null);
+  // WebView-based in-app checkout. Hosts Stripe directly inside
+  // the app rather than handing off to Safari, and intercepts the
+  // success URL so the user never sees the stockwars.app landing.
+  const checkout = useInAppCheckout(api);
 
   async function purchasePack(tier: CurrencyPackTier) {
     if (busyTier) return;
@@ -52,13 +52,9 @@ export default function ShopScreen() {
       session.state.kind === 'ready' ? BigInt(session.state.user.cashBalance) : 0n;
     try {
       const { url } = await api.startCurrencyPackCheckout(tier);
-      setConfirming('pack');
-      // runCheckoutFlow opens the in-app browser AND polls /me in
-      // parallel. The instant the Stripe webhook credits the cash,
-      // the poll auto-dismisses the Safari sheet so the user
-      // doesn't have to manually leave the web success page.
-      const result = await runCheckoutFlow(api, url, {
+      const result = await checkout.start({
         mode: 'pack',
+        url,
         baselineBalanceCents: baselineCents,
       });
       await session.reload();
@@ -78,7 +74,6 @@ export default function ShopScreen() {
       );
     } finally {
       setBusyTier(null);
-      setConfirming(null);
     }
   }
 
@@ -88,15 +83,14 @@ export default function ShopScreen() {
     setBusyTier(key);
     try {
       const { url } = await api.startVipCheckout(plan);
-      setConfirming('vip');
-      const result = await runCheckoutFlow(api, url, { mode: 'vip' });
+      const result = await checkout.start({ mode: 'vip', url });
       await session.reload();
       if (result === 'vip-active') {
         Alert.alert('VIP active!', 'Clans, custom stocks, 1% fees — all unlocked.');
       } else if (result === 'timed-out') {
         Alert.alert(
           'Still processing',
-          'Stripe is taking a beat to confirm. Your VIP will activate as soon as the webhook lands — pull to refresh in a minute.',
+          'Stripe is taking a beat to confirm. Your VIP will activate as soon as the webhook lands.',
         );
       }
     } catch (err) {
@@ -104,7 +98,6 @@ export default function ShopScreen() {
       Alert.alert('Could not start checkout', 'Try again in a moment.');
     } finally {
       setBusyTier(null);
-      setConfirming(null);
     }
   }
 
@@ -112,7 +105,7 @@ export default function ShopScreen() {
     <View style={[styles.root, { paddingTop: insets.top }]}>
       <Stack.Screen options={{ headerShown: false }} />
       <View style={styles.chrome}>
-        <Pressable onPress={() => router.back()} hitSlop={10} style={styles.chromeBtn}>
+        <Pressable onPress={onBack} hitSlop={10} style={styles.chromeBtn}>
           <ChevronLeft color={colors.textPrimary} size={26} strokeWidth={2.25} />
         </Pressable>
         <Text style={styles.chromeTitle}>Shop</Text>
@@ -205,7 +198,7 @@ export default function ShopScreen() {
         </Text>
       </ScrollView>
       <VipPromptModal visible={vipPromptOpen} onClose={() => setVipPromptOpen(false)} />
-      <PurchaseConfirmingOverlay visible={confirming !== null} mode={confirming} />
+      {checkout.ui}
     </View>
   );
 }

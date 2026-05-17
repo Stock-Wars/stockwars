@@ -20,6 +20,7 @@ import { withAlpha } from '../../src/lib/colors';
 import { useSession } from '../../src/lib/session';
 import { colors, radius, spacing } from '../../src/lib/theme';
 import { useDeferredLoading } from '../../src/lib/use-deferred-loading';
+import { useSafeBack } from '../../src/lib/use-safe-back';
 
 type State =
   | { kind: 'loading' }
@@ -42,6 +43,7 @@ type State =
 export default function ClansScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const onBack = useSafeBack();
   const api = useApi();
   const session = useSession();
   const [state, setState] = useState<State>({ kind: 'loading' });
@@ -88,7 +90,7 @@ export default function ClansScreen() {
     return (
       <View style={[styles.root, { paddingTop: insets.top }]}>
         <Stack.Screen options={{ headerShown: false }} />
-        <TopChrome onBack={() => router.back()} />
+        <TopChrome onBack={onBack} />
         <View style={styles.center}>
           <Text style={styles.errorText}>{state.message}</Text>
         </View>
@@ -130,7 +132,7 @@ export default function ClansScreen() {
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
       <Stack.Screen options={{ headerShown: false }} />
-      <TopChrome onBack={() => router.back()} />
+      <TopChrome onBack={onBack} />
       <FlatList
         data={filtered}
         keyExtractor={(c) => c.id}

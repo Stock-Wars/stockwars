@@ -16,6 +16,7 @@ import { withAlpha } from '../../src/lib/colors';
 import { apiBaseUrl } from '../../src/lib/env';
 import { colors, radius, spacing } from '../../src/lib/theme';
 import { useDeferredLoading } from '../../src/lib/use-deferred-loading';
+import { useSafeBack } from '../../src/lib/use-safe-back';
 
 type LoadState =
   | { kind: 'loading' }
@@ -35,6 +36,7 @@ type LoadState =
 export default function ReferScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const onBack = useSafeBack();
   const api = useApi();
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
   const [copied, setCopied] = useState(false);
@@ -65,7 +67,7 @@ export default function ReferScreen() {
     return (
       <View style={[styles.root, { paddingTop: insets.top }]}>
         <Stack.Screen options={{ headerShown: false }} />
-        <TopChrome onBack={() => router.back()} />
+        <TopChrome onBack={onBack} />
         <View style={styles.center}>
           <Text style={styles.errorText}>{state.message}</Text>
         </View>
@@ -106,7 +108,7 @@ export default function ReferScreen() {
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
       <Stack.Screen options={{ headerShown: false }} />
-      <TopChrome onBack={() => router.back()} />
+      <TopChrome onBack={onBack} />
       <ScrollView contentContainerStyle={styles.scroll}>
         <View style={styles.heroBlock}>
           <Text style={styles.h1}>Get +$5,000{'\n'}per friend</Text>

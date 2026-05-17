@@ -22,11 +22,10 @@ import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'rea
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useApi } from '../lib/api';
 import { withAlpha } from '../lib/colors';
-import { runCheckoutFlow } from '../lib/in-app-checkout';
 import { useSession } from '../lib/session';
 import { colors, radius, spacing } from '../lib/theme';
+import { useInAppCheckout } from '../lib/use-in-app-checkout';
 import { OrbitLoaderMini } from './OrbitLoader';
-import { PurchaseConfirmingOverlay } from './PurchaseConfirmingOverlay';
 
 type Feature = {
   icon: LucideIcon;
@@ -96,25 +95,22 @@ export function VipPromptModal({ visible, onClose }: Props) {
   const api = useApi();
   const session = useSession();
   const [busy, setBusy] = useState<'monthly' | 'yearly' | null>(null);
-  const [confirming, setConfirming] = useState(false);
+  // In-app WebView checkout: Stripe lives inside this modal, not in
+  // Safari. Success URL is intercepted so the user never sees the
+  // stockwars.app landing.
+  const checkout = useInAppCheckout(api);
 
   async function start(plan: 'monthly' | 'yearly') {
     if (busy) return;
     setBusy(plan);
     try {
       const { url } = await api.startVipCheckout(plan);
-      // Open the in-app browser AND start polling for the webhook
-      // in parallel. As soon as /me reports `isVip === true`, the
-      // poll auto-dismisses the Safari sheet — the user never has
-      // to manually leave Stripe's success page.
-      setConfirming(true);
-      const result = await runCheckoutFlow(api, url, { mode: 'vip' });
+      const result = await checkout.start({ mode: 'vip', url });
       await session.reload();
-      setConfirming(false);
       if (result === 'vip-active') {
         onClose();
         Alert.alert('VIP active!', 'Clans, custom stocks, 1% fees — all unlocked.');
-      } else {
+      } else if (result === 'timed-out') {
         Alert.alert(
           'Still processing',
           'Stripe is taking a beat. Your VIP activates as soon as the webhook lands.',
@@ -125,7 +121,6 @@ export function VipPromptModal({ visible, onClose }: Props) {
       Alert.alert('Could not start checkout', 'Try again in a moment.');
     } finally {
       setBusy(null);
-      setConfirming(false);
     }
   }
 
@@ -234,7 +229,7 @@ export function VipPromptModal({ visible, onClose }: Props) {
           <Text style={styles.legal}>YEARLY: ~$6.25/MO EQUIVALENT · PLATINUM AT CHECKOUT</Text>
         </View>
       </View>
-      <PurchaseConfirmingOverlay visible={confirming} mode="vip" />
+      {checkout.ui}
     </Modal>
   );
 }

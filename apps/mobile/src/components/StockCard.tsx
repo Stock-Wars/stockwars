@@ -1,13 +1,16 @@
 import { type DiscoveryItem, formatDollars, formatPrice } from '@stockwars/api-client';
 import { useRouter } from 'expo-router';
-import { Eye, Flame, Heart } from 'lucide-react-native';
+import { Eye, Flame } from 'lucide-react-native';
+import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { withAlpha } from '../lib/colors';
 import { siteOrigin } from '../lib/site-origin';
 import { colors, radius, spacing } from '../lib/theme';
 import { ChangeBadge } from './ChangeBadge';
+import { LikeButton } from './LikeButton';
 import { ShareButton } from './ShareButton';
 import { StockImage, stockNameColor } from './StockImage';
+import { VerifiedCheckmark } from './VerifiedCheckmark';
 
 type Props = {
   item: DiscoveryItem;
@@ -30,6 +33,17 @@ type Props = {
  */
 export function StockCard({ item, onPress }: Props) {
   const router = useRouter();
+  // Local copy of viewerLiked + likeCount so the heart toggles
+  // instantly from the preview without waiting for the parent
+  // Markets list to refetch. The discovery feed re-fetches on
+  // pull-to-refresh which then reconciles with server truth.
+  const [liked, setLiked] = useState(item.viewerLiked);
+  const [likeCount, setLikeCount] = useState(item.likeCount);
+  if (item.viewerLiked !== liked && item.viewerLiked !== undefined) {
+    // Server-side reload landed with a new value — accept it.
+    setLiked(item.viewerLiked);
+    setLikeCount(item.likeCount);
+  }
   const tintedName = stockNameColor({
     customImageUrl: item.customImageUrl,
     customColorPrimary: item.customColorPrimary,
@@ -76,10 +90,12 @@ export function StockCard({ item, onPress }: Props) {
             >
               {item.displayName}
             </Text>
-            <Text style={styles.meta} numberOfLines={1}>
-              ${item.ticker}
-              {item.isVerified ? '  ✓' : ''}
-              <Text style={styles.metaDim}> · </Text>
+            <View style={styles.metaRow}>
+              <Text style={styles.meta} numberOfLines={1}>
+                ${item.ticker}
+              </Text>
+              {item.isVerified ? <VerifiedCheckmark size={14} /> : null}
+              <Text style={styles.metaDim}>·</Text>
               <Text
                 style={styles.metaLink}
                 onPress={(e) => {
@@ -90,10 +106,11 @@ export function StockCard({ item, onPress }: Props) {
                   router.push(`/u/${encodeURIComponent(item.creatorUsername)}`);
                 }}
                 suppressHighlighting
+                numberOfLines={1}
               >
                 @{item.creatorUsername}
               </Text>
-            </Text>
+            </View>
             {item.isTrending || item.listedAt ? (
               <View style={styles.badgeRow}>
                 {item.isTrending ? (
@@ -132,17 +149,15 @@ export function StockCard({ item, onPress }: Props) {
         </View>
 
         <View style={styles.footer}>
-          <View style={styles.footerLeft}>
-            <Heart
-              size={14}
-              color={item.viewerLiked ? colors.primary : colors.textSecondary}
-              fill={item.viewerLiked ? colors.primary : 'transparent'}
-              strokeWidth={2.25}
-            />
-            <Text style={[styles.footerText, item.viewerLiked ? styles.footerTextLime : null]}>
-              {item.likeCount}
-            </Text>
-          </View>
+          <LikeButton
+            stockId={item.stockId}
+            liked={liked}
+            count={likeCount}
+            onUpdated={({ liked: nl, count: nc }) => {
+              setLiked(nl);
+              setLikeCount(nc);
+            }}
+          />
           <View style={styles.footerLeft}>
             <Eye size={12} color={colors.textSecondary} strokeWidth={2.25} />
             <Text style={styles.footerText}>{item.viewerCount}</Text>
@@ -174,14 +189,10 @@ const styles = StyleSheet.create({
   headerRow: { flexDirection: 'row', gap: spacing.md, alignItems: 'flex-start' },
   titleCol: { flex: 1, minWidth: 0, gap: 2 },
   name: { color: colors.textPrimary, fontSize: 20, fontWeight: '800', lineHeight: 24 },
-  meta: {
-    color: colors.textPrimary,
-    fontSize: 12,
-    fontFamily: 'Menlo',
-    marginTop: 2,
-  },
-  metaDim: { color: colors.textSecondary },
-  metaLink: { color: colors.textSecondary, fontWeight: '600' },
+  meta: { color: colors.textPrimary, fontSize: 12, fontFamily: 'Menlo' },
+  metaRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4, flexShrink: 1 },
+  metaDim: { color: colors.textSecondary, fontFamily: 'Menlo', fontSize: 12 },
+  metaLink: { color: colors.textSecondary, fontWeight: '600', fontSize: 12, flexShrink: 1 },
 
   badgeRow: { flexDirection: 'row', gap: spacing.xs, marginTop: 4 },
   badge: {
@@ -243,5 +254,4 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: colors.textSecondary,
   },
-  footerTextLime: { color: colors.primary },
 });

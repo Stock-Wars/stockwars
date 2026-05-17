@@ -6,7 +6,7 @@ import {
   type ReactionChangedEvent,
 } from '@stockwars/api-client';
 import { useCallback, useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useApi } from '../lib/api';
 import { withAlpha } from '../lib/colors';
 import { useStockComments } from '../lib/socket';
@@ -126,11 +126,21 @@ export function StockComments({ stockId }: Props) {
       ) : comments.length === 0 ? (
         <Text style={styles.empty}>Be the first to comment.</Text>
       ) : (
-        <View style={styles.list}>
+        // Bounded scroll container. A viral stock can collect dozens
+        // of comments and we don't want them to bleed past the
+        // bottom of the stock detail page — the comments section
+        // would shove holders / recent trades out of reach. ~360px
+        // ≈ 5 comments visible, the rest scrolls inside this card.
+        <ScrollView
+          style={styles.list}
+          contentContainerStyle={styles.listContent}
+          nestedScrollEnabled
+          showsVerticalScrollIndicator
+        >
           {comments.map((c) => (
             <CommentRow key={c.id} comment={c} />
           ))}
-        </View>
+        </ScrollView>
       )}
     </View>
   );
@@ -215,7 +225,8 @@ const styles = StyleSheet.create({
   error: { color: colors.danger, fontSize: 13 },
   empty: { color: colors.textSecondary, fontSize: 14, marginTop: spacing.sm },
 
-  list: { gap: spacing.md, marginTop: spacing.xs },
+  list: { maxHeight: 360, marginTop: spacing.xs },
+  listContent: { gap: spacing.md, paddingBottom: spacing.sm },
   row: {
     backgroundColor: colors.surfaceElev,
     borderRadius: radius.md,

@@ -1,5 +1,6 @@
 import {
   ApiError,
+  type ChartRange,
   type StockDetailResponse,
   formatDollars,
   formatPctOfSupply,
@@ -14,11 +15,13 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CandlestickChart } from '../../src/components/CandlestickChart';
 import { ChangeBadge } from '../../src/components/ChangeBadge';
 import { LikeButton } from '../../src/components/LikeButton';
-import { OrbitLoaderScreen } from '../../src/components/OrbitLoader';
+import { LineChartView } from '../../src/components/LineChartView';
+import { OrbitLoaderMini, OrbitLoaderScreen } from '../../src/components/OrbitLoader';
 import { ShareButton } from '../../src/components/ShareButton';
 import { StockComments } from '../../src/components/StockComments';
 import { StockImage, stockNameColor } from '../../src/components/StockImage';
 import { TradePanel } from '../../src/components/TradePanel';
+import { VerifiedCheckmark } from '../../src/components/VerifiedCheckmark';
 import { useApi } from '../../src/lib/api';
 import { withAlpha } from '../../src/lib/colors';
 import { useSession } from '../../src/lib/session';
@@ -26,6 +29,7 @@ import { siteOrigin } from '../../src/lib/site-origin';
 import { type StockUpdatePayload, useStockLive } from '../../src/lib/socket';
 import { colors, radius, spacing } from '../../src/lib/theme';
 import { useDeferredLoading } from '../../src/lib/use-deferred-loading';
+import { useSafeBack } from '../../src/lib/use-safe-back';
 
 const RECENT_TRADES_CAP = 50;
 type Candle = {
@@ -73,6 +77,7 @@ export default function StockDetailScreen() {
   const sessionReload = session.reload;
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const onBack = useSafeBack();
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
 
   const load = useCallback(async () => {
@@ -132,7 +137,7 @@ export default function StockDetailScreen() {
     return (
       <View style={[styles.root, { paddingTop: insets.top }]}>
         <Stack.Screen options={{ headerShown: false }} />
-        <TopChrome ticker={ticker ?? ''} onBack={() => router.back()} />
+        <TopChrome ticker={ticker ?? ''} onBack={onBack} />
         <View style={styles.errorBox}>
           <Text style={styles.errorTitle}>No such ticker.</Text>
           <Text style={styles.errorCopy}>${ticker} hasn't been launched yet.</Text>
@@ -144,7 +149,7 @@ export default function StockDetailScreen() {
     return (
       <View style={[styles.root, { paddingTop: insets.top }]}>
         <Stack.Screen options={{ headerShown: false }} />
-        <TopChrome ticker={ticker ?? ''} onBack={() => router.back()} />
+        <TopChrome ticker={ticker ?? ''} onBack={onBack} />
         <View style={styles.errorBox}>
           <Text style={styles.errorTitle}>{state.message}</Text>
           <Pressable onPress={() => void load()} style={styles.retryBtn}>
@@ -172,7 +177,7 @@ export default function StockDetailScreen() {
       <Stack.Screen options={{ headerShown: false }} />
       <TopChrome
         ticker={stock.ticker}
-        onBack={() => router.back()}
+        onBack={onBack}
         shareBps={Math.round(priceChangePct * 100)}
       />
       <ScrollView contentContainerStyle={styles.scroll}>
@@ -198,7 +203,7 @@ export default function StockDetailScreen() {
           }
         />
 
-        <ChartCard candles={candles} priceChangePct={priceChangePct} />
+        <ChartCard stockId={stock.id} initialCandles={candles} />
 
         <TradePanel detail={detail} cashBalanceCents={cashBalanceCents} onTraded={load} />
 
@@ -375,7 +380,7 @@ function Identity({
           </Text>
           <View style={styles.tickerRow}>
             <Text style={styles.tickerText}>${stock.ticker}</Text>
-            {stock.isVerified ? <Text style={styles.verified}> ✓</Text> : null}
+            {stock.isVerified ? <VerifiedCheckmark size={16} /> : null}
             <View style={styles.metricsCluster}>
               <LikeButton
                 stockId={stock.id}
@@ -389,6 +394,10 @@ function Identity({
               </View>
             </View>
           </View>
+          {/* Description sits right under the ticker line so the
+              "what this stock is" reads before the price hero.
+              Matches the web layout. */}
+          {stock.description ? <Text style={styles.description}>{stock.description}</Text> : null}
         </View>
       </View>
       <View style={styles.priceBlock}>
@@ -399,27 +408,115 @@ function Identity({
           size="md"
         />
       </View>
-      {stock.description ? <Text style={styles.description}>{stock.description}</Text> : null}
     </View>
   );
 }
 
-function ChartCard({ candles }: { candles: Candle[]; priceChangePct: number }) {
+const RANGE_OPTIONS: ReadonlyArray<{ key: ChartRange; label: string }> = [
+  { key: '1m', label: '1m' },
+  { key: '5m', label: '5m' },
+  { key: '15m', label: '15m' },
+  { key: '1h', label: '1h' },
+  { key: '4h', label: '4h' },
+  { key: '1d', label: '1d' },
+  { key: 'all', label: 'All' },
+] as const;
+
+function ChartCard({
+  stockId,
+  initialCandles,
+}: {
+  stockId: string;
+  initialCandles: Candle[];
+}) {
+  const api = useApi();
   // Card padding is spacing.lg on both sides + the page is itself
   // padded spacing.lg on both sides — subtract both to get the
   // inner chart width.
   const width = Dimensions.get('window').width - spacing.lg * 2 - spacing.lg * 2;
+  const [range, setRange] = useState<ChartRange>('1d');
+  const [view, setView] = useState<'candles' | 'line'>('candles');
+  const [candles, setCandles] = useState<Candle[]>(initialCandles);
+  const [reloading, setReloading] = useState(false);
+
+  // Re-fetch when the user picks a different range. The first
+  // paint uses `initialCandles` from the screen's `load()` so the
+  // chart isn't blank during navigation.
+  useEffect(() => {
+    if (range === '1d') return; // matches initialCandles
+    let cancelled = false;
+    setReloading(true);
+    void (async () => {
+      try {
+        const res = await api.priceHistory(stockId, range);
+        if (!cancelled) setCandles(res.candles);
+      } catch (err) {
+        console.warn('[stockwars] priceHistory failed', err);
+      } finally {
+        if (!cancelled) setReloading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [api, stockId, range]);
+
   return (
     <View style={styles.card}>
       <View style={styles.cardHeader}>
-        <Text style={styles.cardTitle}>1 day</Text>
-        <Text style={styles.dim}>OHLC · auto-bucketed</Text>
+        <Text style={styles.cardTitle}>
+          {RANGE_OPTIONS.find((r) => r.key === range)?.label ?? range}
+        </Text>
+        <View style={styles.chartViewToggle}>
+          {(['candles', 'line'] as const).map((v) => (
+            <Pressable
+              key={v}
+              onPress={() => setView(v)}
+              style={[styles.chartViewBtn, view === v ? styles.chartViewBtnActive : null]}
+              accessibilityRole="button"
+              accessibilityLabel={`Show ${v} chart`}
+            >
+              <Text
+                style={[styles.chartViewBtnText, view === v ? styles.chartViewBtnTextActive : null]}
+              >
+                {v === 'candles' ? 'Candles' : 'Line'}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
       </View>
+
       {candles.length === 0 ? (
         <Text style={styles.emptyCopy}>No trades yet.</Text>
-      ) : (
+      ) : view === 'candles' ? (
         <CandlestickChart candles={candles} width={width} height={180} />
+      ) : (
+        <LineChartView candles={candles} width={width} height={180} />
       )}
+
+      <View style={styles.rangeRow}>
+        {RANGE_OPTIONS.map((r) => {
+          const active = r.key === range;
+          return (
+            <Pressable
+              key={r.key}
+              onPress={() => setRange(r.key)}
+              style={[styles.rangeBtn, active ? styles.rangeBtnActive : null]}
+              accessibilityRole="button"
+              accessibilityState={{ selected: active }}
+            >
+              <Text style={[styles.rangeBtnText, active ? styles.rangeBtnTextActive : null]}>
+                {r.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+        {reloading ? (
+          <View style={{ marginLeft: 'auto' }}>
+            <OrbitLoaderMini />
+          </View>
+        ) : null}
+      </View>
     </View>
   );
 }
@@ -571,7 +668,6 @@ const styles = StyleSheet.create({
   },
   tickerRow: { flexDirection: 'row', alignItems: 'center', marginTop: 6, gap: spacing.sm },
   tickerText: { fontFamily: 'Menlo', fontSize: 14, color: colors.textSecondary },
-  verified: { color: colors.primary, fontWeight: '800' },
   metricsCluster: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -599,6 +695,55 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   cardTitle: { color: colors.textPrimary, fontSize: 16, fontWeight: '700' },
+
+  chartViewToggle: {
+    flexDirection: 'row',
+    backgroundColor: colors.surfaceElev,
+    borderRadius: radius.full,
+    padding: 3,
+    gap: 2,
+  },
+  chartViewBtn: {
+    paddingHorizontal: spacing.md,
+    paddingVertical: 4,
+    borderRadius: radius.full,
+  },
+  chartViewBtnActive: { backgroundColor: colors.primary },
+  chartViewBtnText: {
+    fontFamily: 'Menlo',
+    fontSize: 10,
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+    color: colors.textSecondary,
+    fontWeight: '700',
+  },
+  chartViewBtnTextActive: { color: colors.background },
+
+  rangeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 4,
+    marginTop: spacing.sm,
+  },
+  rangeBtn: {
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 6,
+    borderRadius: radius.full,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surfaceElev,
+  },
+  rangeBtnActive: { backgroundColor: colors.primary, borderColor: colors.primary },
+  rangeBtnText: {
+    fontFamily: 'Menlo',
+    fontSize: 10,
+    letterSpacing: 0.4,
+    textTransform: 'uppercase',
+    color: colors.textSecondary,
+    fontWeight: '700',
+  },
+  rangeBtnTextActive: { color: colors.background },
   dim: {
     fontFamily: 'Menlo',
     fontSize: 10,

@@ -24,6 +24,7 @@ import { siteOrigin } from '../../src/lib/site-origin';
 // exclusively in /settings, so the import isn't needed.
 import { colors, radius, spacing } from '../../src/lib/theme';
 import { useDeferredLoading } from '../../src/lib/use-deferred-loading';
+import { useSafeBack } from '../../src/lib/use-safe-back';
 
 /**
  * Own-profile screen, /profile. Reached by tapping the avatar in the
@@ -42,6 +43,7 @@ import { useDeferredLoading } from '../../src/lib/use-deferred-loading';
 export default function ProfileScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const onBack = useSafeBack();
   const { state, reload } = useSession();
   const api = useApi();
 
@@ -88,7 +90,7 @@ export default function ProfileScreen() {
     return (
       <View style={[styles.root, { paddingTop: insets.top }]}>
         <Stack.Screen options={{ headerShown: false }} />
-        <TopChrome onBack={() => router.back()} />
+        <TopChrome onBack={onBack} />
         <View style={styles.errorBody}>
           <Text style={styles.errorTitle}>
             {state.kind === 'error' ? state.message : 'Sign in to view your profile.'}
@@ -117,10 +119,7 @@ export default function ProfileScreen() {
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
       <Stack.Screen options={{ headerShown: false }} />
-      <TopChrome
-        onBack={() => router.back()}
-        shareProfile={{ username: user.username, netWorthCents }}
-      />
+      <TopChrome onBack={onBack} shareProfile={{ username: user.username, netWorthCents }} />
       <ScrollView
         contentContainerStyle={styles.scroll}
         refreshControl={

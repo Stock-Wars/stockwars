@@ -1,16 +1,6 @@
 import * as Clipboard from 'expo-clipboard';
-import {
-  Check,
-  Copy,
-  type LucideIcon,
-  Mail,
-  MessageCircle,
-  MessageSquare,
-  MoreHorizontal,
-  Share2,
-  X,
-} from 'lucide-react-native';
-import { useState } from 'react';
+import { Check, Copy, Share2, X } from 'lucide-react-native';
+import { type ComponentType, useState } from 'react';
 import {
   Alert,
   Linking,
@@ -25,6 +15,14 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { withAlpha } from '../lib/colors';
 import { colors, radius, spacing } from '../lib/theme';
+import {
+  MailIcon,
+  MessagesIcon,
+  MoreDotsIcon,
+  TelegramIcon,
+  WhatsAppIcon,
+  XIcon,
+} from './BrandIcons';
 
 export type ShareSheetMessage = {
   body: string;
@@ -38,14 +36,21 @@ type Props = {
   onClose: () => void;
 };
 
+type BrandIconComponent = ComponentType<{ size?: number; color?: string }>;
+
 type Target = {
   key: string;
   label: string;
-  icon: LucideIcon;
-  /** Brand-tinted icon background — keeps the row visually rich
-   *  even on simulator where the actual third-party apps don't
-   *  exist. Pass a hex from `colors` or a literal channel color. */
+  icon: BrandIconComponent;
+  /** Brand color used both for the icon glyph and the bubble tint.
+   *  Real third-party brand colors (iMessage green, Mail blue,
+   *  WhatsApp green, etc.) so the row reads as recognizable
+   *  channels even on a simulator. */
   tint: string;
+  /** When true the icon glyph is filled white over a solid-tint
+   *  circle. When false the glyph keeps the tint color and the
+   *  background is the alpha-mixed version. */
+  filled?: boolean;
   onPress: () => void | Promise<void>;
 };
 
@@ -116,43 +121,49 @@ export function ShareSheet({ visible, message, onClose }: Props) {
     {
       key: 'messages',
       label: 'Messages',
-      icon: MessageSquare,
-      tint: '#34D399',
+      icon: MessagesIcon,
+      tint: '#1FAD52',
+      filled: true,
       onPress: () => openScheme(smsHref),
     },
     {
       key: 'mail',
       label: 'Mail',
-      icon: Mail,
-      tint: '#60A5FA',
+      icon: MailIcon,
+      tint: '#1A8CFF',
+      filled: true,
       onPress: () => openScheme(mailHref),
     },
     {
       key: 'twitter',
       label: 'X',
-      icon: MessageCircle,
-      tint: '#F2F4FF',
+      icon: XIcon,
+      tint: '#000000',
+      filled: true,
       onPress: () => openScheme(twitterHref),
     },
     {
       key: 'whatsapp',
       label: 'WhatsApp',
-      icon: MessageCircle,
+      icon: WhatsAppIcon,
       tint: '#25D366',
+      filled: true,
       onPress: () => openScheme(whatsappHref),
     },
     {
       key: 'telegram',
       label: 'Telegram',
-      icon: MessageCircle,
+      icon: TelegramIcon,
       tint: '#229ED9',
+      filled: true,
       onPress: () => openScheme(telegramHref),
     },
     {
       key: 'more',
       label: 'More',
-      icon: MoreHorizontal,
+      icon: MoreDotsIcon,
       tint: colors.textSecondary,
+      filled: false,
       onPress: openNative,
     },
   ];
@@ -219,28 +230,33 @@ export function ShareSheet({ visible, message, onClose }: Props) {
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={styles.targetsRow}
           >
-            {targets.map((t) => (
-              <Pressable
-                key={t.key}
-                onPress={t.onPress}
-                style={({ pressed }) => [styles.target, pressed ? styles.targetPressed : null]}
-                accessibilityRole="button"
-                accessibilityLabel={t.label}
-              >
-                <View
-                  style={[
-                    styles.targetIcon,
-                    {
-                      backgroundColor: withAlpha(t.tint, 0.15),
-                      borderColor: withAlpha(t.tint, 0.4),
-                    },
-                  ]}
+            {targets.map((t) => {
+              const filled = t.filled !== false;
+              return (
+                <Pressable
+                  key={t.key}
+                  onPress={t.onPress}
+                  style={({ pressed }) => [styles.target, pressed ? styles.targetPressed : null]}
+                  accessibilityRole="button"
+                  accessibilityLabel={t.label}
                 >
-                  <t.icon color={t.tint} size={22} strokeWidth={2.25} />
-                </View>
-                <Text style={styles.targetLabel}>{t.label}</Text>
-              </Pressable>
-            ))}
+                  <View
+                    style={[
+                      styles.targetIcon,
+                      filled
+                        ? { backgroundColor: t.tint, borderColor: t.tint }
+                        : {
+                            backgroundColor: withAlpha(t.tint, 0.15),
+                            borderColor: withAlpha(t.tint, 0.4),
+                          },
+                    ]}
+                  >
+                    <t.icon color={filled ? '#FFFFFF' : t.tint} size={26} />
+                  </View>
+                  <Text style={styles.targetLabel}>{t.label}</Text>
+                </Pressable>
+              );
+            })}
           </ScrollView>
         </Pressable>
       </Pressable>

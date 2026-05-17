@@ -27,6 +27,7 @@ import { openInAppCheckout } from '../../src/lib/in-app-checkout';
 import { useSession } from '../../src/lib/session';
 import { colors, radius, spacing } from '../../src/lib/theme';
 import { useDeferredLoading } from '../../src/lib/use-deferred-loading';
+import { useSafeBack } from '../../src/lib/use-safe-back';
 
 /**
  * Rich settings screen. Sections:
@@ -45,6 +46,7 @@ import { useDeferredLoading } from '../../src/lib/use-deferred-loading';
 export default function SettingsScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const onBack = useSafeBack();
   const api = useApi();
   const session = useSession();
   const { signOut } = useClerk();
@@ -167,7 +169,7 @@ export default function SettingsScreen() {
     <View style={[styles.root, { paddingTop: insets.top }]}>
       <Stack.Screen options={{ headerShown: false }} />
       <View style={styles.chrome}>
-        <Pressable onPress={() => router.back()} hitSlop={10} style={styles.chromeBtn}>
+        <Pressable onPress={onBack} hitSlop={10} style={styles.chromeBtn}>
           <ChevronLeft color={colors.textPrimary} size={26} strokeWidth={2.25} />
         </Pressable>
         <Text style={styles.chromeTitle}>Settings</Text>

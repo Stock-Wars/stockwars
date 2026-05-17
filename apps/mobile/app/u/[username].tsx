@@ -20,6 +20,7 @@ import { siteOrigin } from '../../src/lib/site-origin';
 import { colors, radius, spacing } from '../../src/lib/theme';
 import { useDeferredLoading } from '../../src/lib/use-deferred-loading';
 import { usePublicProfile } from '../../src/lib/use-public-profile';
+import { useSafeBack } from '../../src/lib/use-safe-back';
 
 /**
  * Public profile screen, /u/<username>. Port of apps/web's
@@ -37,6 +38,7 @@ export default function PublicProfileScreen() {
   const { username } = useLocalSearchParams<{ username: string }>();
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const onBack = useSafeBack();
   const { state, refresh } = usePublicProfile(username ?? null);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -58,7 +60,7 @@ export default function PublicProfileScreen() {
     return (
       <View style={[styles.root, { paddingTop: insets.top }]}>
         <Stack.Screen options={{ headerShown: false }} />
-        <TopChrome onBack={() => router.back()} subtitle={username ? `@${username}` : null} />
+        <TopChrome onBack={onBack} subtitle={username ? `@${username}` : null} />
         <View style={styles.errorBody}>
           <Text style={styles.errorTitle}>
             {state.kind === 'not_found' ? 'Trader not found.' : 'Could not load this profile.'}
@@ -81,7 +83,7 @@ export default function PublicProfileScreen() {
     <View style={[styles.root, { paddingTop: insets.top }]}>
       <Stack.Screen options={{ headerShown: false }} />
       <TopChrome
-        onBack={() => router.back()}
+        onBack={onBack}
         subtitle={`@${profile.username}`}
         shareProfile={{
           username: profile.username,
