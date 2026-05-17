@@ -26,6 +26,7 @@ import { Header } from '../../src/components/Header';
 import { OrbitLoaderMini, OrbitLoaderScreen } from '../../src/components/OrbitLoader';
 import { StockCard } from '../../src/components/StockCard';
 import { colors, radius, spacing } from '../../src/lib/theme';
+import { useDeferredLoading } from '../../src/lib/use-deferred-loading';
 import { useDiscoveryFeed } from '../../src/lib/use-discovery-feed';
 
 const CHIPS: Array<{ key: DiscoveryFilter; label: string; icon: LucideIcon }> = [
@@ -70,10 +71,14 @@ export default function MarketsTab() {
   const { state, refresh, loadMore } = useDiscoveryFeed(filter, debouncedQ);
   const isSearching = debouncedQ.trim().length > 0;
 
-  // Initial page load — show ONLY the orbit, full-screen. Chrome
-  // (header, hero, search, chips) flashes back in once data lands.
-  if (state.loading && state.items.length === 0) {
-    return <OrbitLoaderScreen />;
+  // Initial page load — show ONLY the orbit, full-screen. The hook
+  // suppresses the spinner for the first ~200ms so an instant load
+  // doesn't flash a loader at all. During that pre-show window we
+  // return null so the page doesn't glitch with empty chrome.
+  const initialLoading = state.loading && state.items.length === 0;
+  const showInitialLoader = useDeferredLoading(initialLoading);
+  if (initialLoading) {
+    return showInitialLoader ? <OrbitLoaderScreen /> : null;
   }
 
   const listHeader = useMemo(

@@ -19,6 +19,7 @@ import { useApi } from '../../src/lib/api';
 import { withAlpha } from '../../src/lib/colors';
 import { useNotificationsLive } from '../../src/lib/socket';
 import { colors, radius, spacing } from '../../src/lib/theme';
+import { useDeferredLoading } from '../../src/lib/use-deferred-loading';
 
 type State = {
   items: NotificationDTO[];
@@ -126,8 +127,10 @@ export default function AlertsTab() {
     }));
   }
 
-  if (state.loading && state.items.length === 0) {
-    return <OrbitLoaderScreen />;
+  const initialLoading = state.loading && state.items.length === 0;
+  const showLoader = useDeferredLoading(initialLoading);
+  if (initialLoading) {
+    return showLoader ? <OrbitLoaderScreen /> : null;
   }
 
   return (

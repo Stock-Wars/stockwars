@@ -8,6 +8,7 @@ import { StockImage } from '../../src/components/StockImage';
 import { withAlpha } from '../../src/lib/colors';
 import { useSession } from '../../src/lib/session';
 import { colors, radius, spacing } from '../../src/lib/theme';
+import { useDeferredLoading } from '../../src/lib/use-deferred-loading';
 import { usePortfolio } from '../../src/lib/use-portfolio';
 
 /**
@@ -32,8 +33,9 @@ export default function PortfolioTab() {
     }
   }
 
+  const showLoader = useDeferredLoading(state.kind === 'loading');
   if (state.kind === 'loading') {
-    return <OrbitLoaderScreen />;
+    return showLoader ? <OrbitLoaderScreen /> : null;
   }
   if (state.kind === 'error') {
     return (

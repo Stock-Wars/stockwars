@@ -22,6 +22,7 @@ import { withAlpha } from '../../src/lib/colors';
 import { useSession } from '../../src/lib/session';
 import { type StockUpdatePayload, useStockLive } from '../../src/lib/socket';
 import { colors, radius, spacing } from '../../src/lib/theme';
+import { useDeferredLoading } from '../../src/lib/use-deferred-loading';
 
 const RECENT_TRADES_CAP = 50;
 type Candle = {
@@ -61,6 +62,12 @@ export default function StockDetailScreen() {
   const { ticker } = useLocalSearchParams<{ ticker: string }>();
   const api = useApi();
   const session = useSession();
+  // Destructure `reload` to a stable identity. Closing over the full
+  // `session` object would re-run this effect on every session state
+  // change — and calling `session.reload()` mutates session state, so
+  // depending on `session` produced an infinite load → reload → load
+  // cycle that left the spinner spinning forever.
+  const sessionReload = session.reload;
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
@@ -77,9 +84,10 @@ export default function StockDetailScreen() {
         // Non-fatal — the rest of the screen renders fine without a chart.
         console.warn('[stockwars] priceHistory failed', err);
       }
-      // Record view + refresh session (cash balance for the trade panel).
+      // Record view as fire-and-forget; refresh session in parallel
+      // with state-set so a slow /me doesn't gate the visible page.
       void api.recordStockView(detail.stock.id).catch(() => {});
-      await session.reload();
+      void sessionReload();
       setState({ kind: 'ready', detail, candles });
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
@@ -89,7 +97,7 @@ export default function StockDetailScreen() {
         setState({ kind: 'error', message: 'Could not load stock.' });
       }
     }
-  }, [api, ticker, session]);
+  }, [api, ticker, sessionReload]);
 
   useEffect(() => {
     setState({ kind: 'loading' });
@@ -107,7 +115,9 @@ export default function StockDetailScreen() {
 
   const cashBalanceCents = session.state.kind === 'ready' ? session.state.user.cashBalance : '0';
 
+  const showLoader = useDeferredLoading(state.kind === 'loading');
   if (state.kind === 'loading') {
+    if (!showLoader) return null;
     return (
       <View style={[styles.root, { paddingTop: insets.top }]}>
         <Stack.Screen options={{ headerShown: false }} />

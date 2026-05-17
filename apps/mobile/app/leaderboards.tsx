@@ -6,39 +6,51 @@ import {
   formatDollars,
   formatPrice,
 } from '@stockwars/api-client';
-import { useRouter } from 'expo-router';
+import { Stack, useRouter } from 'expo-router';
+import { ChevronLeft } from 'lucide-react-native';
 import { useState } from 'react';
 import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
-import { Avatar } from '../../src/components/Avatar';
-import { ChangeBadge } from '../../src/components/ChangeBadge';
-import { Header } from '../../src/components/Header';
-import { OrbitLoaderMini, OrbitLoaderScreen } from '../../src/components/OrbitLoader';
-import { Segmented } from '../../src/components/Segmented';
-import { withAlpha } from '../../src/lib/colors';
-import { colors, radius, spacing } from '../../src/lib/theme';
-import { type LeaderboardTab, useLeaderboard } from '../../src/lib/use-leaderboard';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Avatar } from '../src/components/Avatar';
+import { ChangeBadge } from '../src/components/ChangeBadge';
+import { OrbitLoaderMini, OrbitLoaderScreen } from '../src/components/OrbitLoader';
+import { Segmented } from '../src/components/Segmented';
+import { withAlpha } from '../src/lib/colors';
+import { colors, radius, spacing } from '../src/lib/theme';
+import { useDeferredLoading } from '../src/lib/use-deferred-loading';
+import { type LeaderboardTab, useLeaderboard } from '../src/lib/use-leaderboard';
 
 /**
- * Boards tab. Two segmented controls:
- *   - Tab: Traders / Creators / Stocks (web's Clans tab is omitted —
- *     mobile doesn't expose Clans yet)
+ * Leaderboards screen. Reached from the More tab → Leaderboards row.
+ * Two segmented controls:
+ *   - Tab: Traders / Creators / Stocks (Clans omitted on mobile)
  *   - Period: All-time / This week
  *
- * Rendering is one FlatList per tab with rank pills on the left and
- * the metric on the right. Pull-to-refresh + offset-based infinite
- * scroll. Skipping the top-three-podium decoration the web uses — on
- * a narrow mobile column the podium ends up taller than the list it
- * announces, so the regular ranks read cleaner.
+ * Pushed onto the stack with a back chevron rather than the shared
+ * Header — it's a destination, not a tab home.
  */
-export default function BoardsTab() {
+export default function LeaderboardsScreen() {
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
   const [tab, setTab] = useState<LeaderboardTab>('traders');
   const [period, setPeriod] = useState<LeaderboardPeriod>('all_time');
 
   return (
-    <View style={styles.root}>
-      <Header title="Boards" />
+    <View style={[styles.root, { paddingTop: insets.top }]}>
+      <Stack.Screen options={{ headerShown: false }} />
+      <View style={styles.chrome}>
+        <Pressable
+          onPress={() => router.back()}
+          hitSlop={10}
+          style={styles.chromeBtn}
+          accessibilityLabel="Back"
+        >
+          <ChevronLeft color={colors.textPrimary} size={26} strokeWidth={2.25} />
+        </Pressable>
+        <Text style={styles.chromeTitle}>Leaderboards</Text>
+        <View style={styles.chromeBtn} />
+      </View>
       <View style={styles.controls}>
-        <Text style={styles.h1}>Leaderboards</Text>
         <View style={styles.segments}>
           <Segmented
             options={[
@@ -189,8 +201,10 @@ function BoardList<R>({
   keyExtractor: (row: R) => string;
   renderRow: (row: R) => React.ReactNode;
 }) {
-  if (state.loading && state.rows.length === 0) {
-    return <OrbitLoaderScreen />;
+  const initialLoading = state.loading && state.rows.length === 0;
+  const showLoader = useDeferredLoading(initialLoading);
+  if (initialLoading) {
+    return showLoader ? <OrbitLoaderScreen /> : null;
   }
   if (state.error && state.rows.length === 0) {
     return (
@@ -250,13 +264,18 @@ function RankPill({ rank }: { rank: number }) {
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.background },
 
-  controls: { padding: spacing.lg, gap: spacing.md },
-  h1: {
-    color: colors.textPrimary,
-    fontSize: 28,
-    fontWeight: '800',
-    letterSpacing: -0.5,
+  chrome: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
   },
+  chromeBtn: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
+  chromeTitle: { color: colors.textPrimary, fontSize: 17, fontWeight: '700' },
+  controls: { padding: spacing.lg, gap: spacing.md },
   segments: { gap: spacing.sm, flexDirection: 'row', flexWrap: 'wrap' },
 
   listContent: { paddingHorizontal: spacing.lg, paddingBottom: spacing['2xl'] },

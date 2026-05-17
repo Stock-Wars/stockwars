@@ -5,6 +5,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { OrbitLoaderScreen } from '../src/components/OrbitLoader';
 import { makeAnonApi } from '../src/lib/api';
 import { colors, spacing } from '../src/lib/theme';
+import { useDeferredLoading } from '../src/lib/use-deferred-loading';
 
 // First-launch splash. Three paths out:
 //   - Clerk session already exists → forward to (tabs).
@@ -52,6 +53,11 @@ export default function SplashScreen() {
     })();
   }, [authLoaded, signInLoaded, isSignedIn, signIn, setActive]);
 
+  // Deferred loader: returning users with a warm Clerk session
+  // redirect before the 200ms window elapses, so they never see a
+  // spinner flash. Only true first-launch provisioning crosses it.
+  const showLoader = useDeferredLoading(!authLoaded || !isSignedIn);
+
   if (authLoaded && isSignedIn) {
     return <Redirect href="/(tabs)" />;
   }
@@ -70,12 +76,9 @@ export default function SplashScreen() {
   }
   // Guest provisioning is the canonical "page loading in" moment for
   // a first launch — show ONLY the orbit (no wordmark, no chrome).
-  // The phrase `busy` is what gates this rather than `authLoaded`
-  // alone because we briefly hold the loader open while signIn.create
-  // + setActive resolve too. Suppressed-render `busy` notwithstanding,
-  // the effect's `startedRef` keeps the actual `createGuest` call
-  // single-flight.
-  return <OrbitLoaderScreen />;
+  // Deferred 200ms so a returning user with a warm Clerk session
+  // never sees the spinner flash before the Redirect fires.
+  return showLoader ? <OrbitLoaderScreen /> : null;
 }
 
 const styles = StyleSheet.create({

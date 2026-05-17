@@ -1,14 +1,14 @@
 import { useAuth } from '@clerk/clerk-expo';
 import { Redirect, Tabs } from 'expo-router';
-import { Bell, LineChart, Plus, Trophy, Wallet } from 'lucide-react-native';
+import { Bell, LineChart, MoreHorizontal, Plus, Wallet } from 'lucide-react-native';
 import { StyleSheet, View } from 'react-native';
 import { colors, radius } from '../../src/lib/theme';
 
 /**
- * Bottom tab bar. Phase 2 restructure: Markets / Portfolio / Create /
- * Boards / Alerts — mirrors the mobile bottom nav on the web app.
- * Profile moved out of the tabs and lives behind the avatar tap in
- * the shared Header (one screen above this layer in the stack).
+ * Bottom tab bar. Markets / Portfolio / Create / More / Alerts —
+ * Leaderboards moved off its own bottom slot into the More menu so
+ * that slot covers Leaderboards + Clans + Shop + Refer + Settings
+ * + Help. Profile still lives behind the header avatar tap.
  *
  * The Create tab gets the lime-fill primary-CTA treatment: filled
  * lime circle around the plus icon, slightly raised so it pops out
@@ -65,10 +65,10 @@ export default function TabsLayout() {
         }}
       />
       <Tabs.Screen
-        name="boards"
+        name="more"
         options={{
-          title: 'Boards',
-          tabBarIcon: ({ color, size }) => <Trophy color={color} size={size} />,
+          title: 'More',
+          tabBarIcon: ({ color, size }) => <MoreHorizontal color={color} size={size} />,
         }}
       />
       <Tabs.Screen

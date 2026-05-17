@@ -12,7 +12,7 @@ import {
   Share2,
   TriangleAlert,
   UserPen,
-  Users,
+  UserPlus,
 } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
@@ -25,6 +25,7 @@ import { useApi } from '../../src/lib/api';
 import { withAlpha } from '../../src/lib/colors';
 import { useSession } from '../../src/lib/session';
 import { colors, radius, spacing } from '../../src/lib/theme';
+import { useDeferredLoading } from '../../src/lib/use-deferred-loading';
 
 /**
  * Own-profile screen, /profile. Reached by tapping the avatar in the
@@ -107,8 +108,11 @@ export default function ProfileScreen() {
     );
   }
 
-  if (state.kind === 'loading' || (state.kind === 'ready' && !publicProfile && publicLoading)) {
-    return <OrbitLoaderScreen />;
+  const isLoading =
+    state.kind === 'loading' || (state.kind === 'ready' && !publicProfile && publicLoading);
+  const showLoader = useDeferredLoading(isLoading);
+  if (isLoading) {
+    return showLoader ? <OrbitLoaderScreen /> : null;
   }
 
   if (state.kind === 'error' || state.kind === 'unauthed') {
@@ -241,10 +245,41 @@ export default function ProfileScreen() {
           </View>
         ) : null}
 
-        {/* Account section — Settings + Sign out are now top-level
-            rows with explicit lucide icons so they read as the
-            primary "this is what a profile menu does" actions, not
-            a buried bottom button. */}
+        {/* Big call-out cards for the two most-clicked profile
+            destinations — Settings (chrome management) and Refer
+            (revenue). Same visual weight as the claim CTA so they
+            read as primary actions, not buried menu rows. */}
+        <View style={styles.calloutGrid}>
+          <Pressable
+            onPress={() => router.push('/refer')}
+            style={({ pressed }) => [
+              styles.callout,
+              styles.calloutRefer,
+              pressed ? styles.calloutPressed : null,
+            ]}
+            accessibilityRole="button"
+          >
+            <UserPlus color={colors.background} size={22} strokeWidth={2.5} />
+            <Text style={styles.calloutTitleDark}>Refer a friend</Text>
+            <Text style={styles.calloutSubDark}>+$5,000 each</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => router.push('/settings')}
+            style={({ pressed }) => [
+              styles.callout,
+              styles.calloutSettings,
+              pressed ? styles.calloutPressed : null,
+            ]}
+            accessibilityRole="button"
+          >
+            <SettingsIcon color={colors.primary} size={22} strokeWidth={2.5} />
+            <Text style={styles.calloutTitle}>Settings</Text>
+            <Text style={styles.calloutSub}>Notifications, privacy, sign out</Text>
+          </Pressable>
+        </View>
+
+        {/* Account section — quick row list for the long tail
+            (edit profile, public profile, sign out). */}
         <View style={styles.section}>
           <SectionHeader label="Account" />
           <Row
@@ -253,14 +288,12 @@ export default function ProfileScreen() {
             soon
             onPress={() => router.push('/profile/edit')}
           />
-          <Row icon={Users} label="Refer a friend" soon onPress={() => router.push('/profile')} />
-          <Row icon={Bell} label="Notifications" soon onPress={() => router.push('/profile')} />
+          <Row icon={Bell} label="Notifications" soon onPress={() => router.push('/settings')} />
           <Row
             icon={Share2}
             label="View public profile"
             onPress={() => router.push(`/u/${encodeURIComponent(user.username)}`)}
           />
-          <Row icon={SettingsIcon} label="Settings" onPress={() => router.push('/settings')} />
           <Row
             icon={LogOut}
             label={signingOut ? 'Signing out…' : 'Sign out'}
@@ -462,6 +495,36 @@ const styles = StyleSheet.create({
     backgroundColor: withAlpha(colors.goldAccent, 0.08),
   },
   warningText: { flex: 1, color: colors.textPrimary, fontSize: 13, lineHeight: 18 },
+
+  calloutGrid: { flexDirection: 'row', gap: spacing.md },
+  callout: {
+    flex: 1,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    padding: spacing.lg,
+    gap: 6,
+    minHeight: 120,
+  },
+  calloutPressed: { opacity: 0.92 },
+  calloutRefer: { backgroundColor: colors.primary, borderColor: colors.primary },
+  calloutSettings: {
+    backgroundColor: colors.surface,
+    borderColor: withAlpha(colors.primary, 0.4),
+  },
+  calloutTitle: {
+    color: colors.textPrimary,
+    fontSize: 17,
+    fontWeight: '800',
+    marginTop: spacing.xs,
+  },
+  calloutSub: { color: colors.textSecondary, fontSize: 12, lineHeight: 16 },
+  calloutTitleDark: {
+    color: colors.background,
+    fontSize: 17,
+    fontWeight: '800',
+    marginTop: spacing.xs,
+  },
+  calloutSubDark: { color: colors.background, fontSize: 12, opacity: 0.75 },
 
   section: {
     backgroundColor: colors.surface,

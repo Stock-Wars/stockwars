@@ -16,6 +16,7 @@ import { OrbitLoaderScreen } from '../../src/components/OrbitLoader';
 import { ProfileStatsRow } from '../../src/components/ProfileStatsRow';
 import { withAlpha } from '../../src/lib/colors';
 import { colors, radius, spacing } from '../../src/lib/theme';
+import { useDeferredLoading } from '../../src/lib/use-deferred-loading';
 import { usePublicProfile } from '../../src/lib/use-public-profile';
 
 /**
@@ -46,8 +47,9 @@ export default function PublicProfileScreen() {
     }
   }
 
+  const showLoader = useDeferredLoading(state.kind === 'loading');
   if (state.kind === 'loading') {
-    return <OrbitLoaderScreen />;
+    return showLoader ? <OrbitLoaderScreen /> : null;
   }
 
   if (state.kind === 'not_found' || state.kind === 'error') {
