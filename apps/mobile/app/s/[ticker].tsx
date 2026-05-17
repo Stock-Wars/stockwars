@@ -17,6 +17,7 @@ import { ChangeBadge } from '../../src/components/ChangeBadge';
 import { LikeButton } from '../../src/components/LikeButton';
 import { LineChartView } from '../../src/components/LineChartView';
 import { OrbitLoaderMini, OrbitLoaderScreen } from '../../src/components/OrbitLoader';
+import { ReportButton } from '../../src/components/ReportButton';
 import { ShareButton } from '../../src/components/ShareButton';
 import { StockComments } from '../../src/components/StockComments';
 import { StockImage, stockNameColor } from '../../src/components/StockImage';
@@ -24,6 +25,7 @@ import { TradePanel } from '../../src/components/TradePanel';
 import { VerifiedCheckmark } from '../../src/components/VerifiedCheckmark';
 import { useApi } from '../../src/lib/api';
 import { withAlpha } from '../../src/lib/colors';
+import { mergeLiveCandle } from '../../src/lib/merge-live-candle';
 import { useSession } from '../../src/lib/session';
 import { siteOrigin } from '../../src/lib/site-origin';
 import { type StockUpdatePayload, useStockLive } from '../../src/lib/socket';
@@ -43,7 +45,12 @@ type Candle = {
 
 type LoadState =
   | { kind: 'loading' }
-  | { kind: 'ready'; detail: StockDetailResponse; candles: Candle[] }
+  | {
+      kind: 'ready';
+      detail: StockDetailResponse;
+      candles: Candle[];
+      bucketSeconds: number;
+    }
   | { kind: 'not_found' }
   | { kind: 'error'; message: string };
 
@@ -85,9 +92,11 @@ export default function StockDetailScreen() {
     try {
       const detail = await api.getStockByTicker(ticker);
       let candles: Candle[] = [];
+      let bucketSeconds = 0;
       try {
         const history = await api.priceHistory(detail.stock.id, '1d');
         candles = history.candles;
+        bucketSeconds = history.bucketSeconds;
       } catch (err) {
         // Non-fatal — the rest of the screen renders fine without a chart.
         console.warn('[stockwars] priceHistory failed', err);
@@ -96,7 +105,7 @@ export default function StockDetailScreen() {
       // with state-set so a slow /me doesn't gate the visible page.
       void api.recordStockView(detail.stock.id).catch(() => {});
       void sessionReload();
-      setState({ kind: 'ready', detail, candles });
+      setState({ kind: 'ready', detail, candles, bucketSeconds });
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
         setState({ kind: 'not_found' });
@@ -117,7 +126,18 @@ export default function StockDetailScreen() {
     setState((prev) => {
       if (prev.kind !== 'ready') return prev;
       if (prev.detail.stock.id !== payload.stockId) return prev;
-      return { ...prev, detail: applyLiveUpdate(prev.detail, payload) };
+      // Two updates per socket event:
+      //   1) Identity block (price, holders, market cap) via
+      //      applyLiveUpdate — same shape the web uses.
+      //   2) Candle chart — fold the new trade into the live
+      //      bucket. The mergeLiveCandle helper handles both
+      //      "extend current candle" and "append new bucket".
+      const nextCandles = mergeLiveCandle(prev.candles, prev.bucketSeconds, payload);
+      return {
+        ...prev,
+        detail: applyLiveUpdate(prev.detail, payload),
+        candles: nextCandles,
+      };
     });
   });
 
@@ -179,6 +199,8 @@ export default function StockDetailScreen() {
         ticker={stock.ticker}
         onBack={onBack}
         shareBps={Math.round(priceChangePct * 100)}
+        reportTarget={stock.id}
+        displayName={stock.displayName}
       />
       <ScrollView contentContainerStyle={styles.scroll}>
         <Identity
@@ -203,7 +225,16 @@ export default function StockDetailScreen() {
           }
         />
 
-        <ChartCard stockId={stock.id} initialCandles={candles} />
+        <ChartCard
+          stockId={stock.id}
+          liveCandles={candles}
+          liveBucketSeconds={state.bucketSeconds}
+          onCandlesLoaded={(next, bucket) =>
+            setState((prev) =>
+              prev.kind === 'ready' ? { ...prev, candles: next, bucketSeconds: bucket } : prev,
+            )
+          }
+        />
 
         <TradePanel detail={detail} cashBalanceCents={cashBalanceCents} onTraded={load} />
 
@@ -292,10 +323,17 @@ function TopChrome({
   ticker,
   onBack,
   shareBps,
+  reportTarget,
+  displayName,
 }: {
   ticker: string;
   onBack: () => void;
   shareBps?: number | null;
+  /** Stock id for the Report dialog. Omitted when the screen is in
+   *  a loading / not-found state — no share / report affordance to
+   *  render. */
+  reportTarget?: string | null;
+  displayName?: string | null;
 }) {
   return (
     <View style={styles.chrome}>
@@ -303,7 +341,14 @@ function TopChrome({
         <ChevronLeft color={colors.textPrimary} size={26} strokeWidth={2.25} />
       </Pressable>
       <Text style={styles.chromeTicker}>${ticker}</Text>
-      <View style={styles.chromeBtn}>
+      <View style={styles.chromeActions}>
+        {ticker && reportTarget ? (
+          <ReportButton
+            targetType="STOCK"
+            targetId={reportTarget}
+            targetLabel={`$${ticker}${displayName ? ` — ${displayName}` : ''}`}
+          />
+        ) : null}
         {ticker ? (
           <ShareButton
             message={{
@@ -424,10 +469,20 @@ const RANGE_OPTIONS: ReadonlyArray<{ key: ChartRange; label: string }> = [
 
 function ChartCard({
   stockId,
-  initialCandles,
+  liveCandles,
+  liveBucketSeconds,
+  onCandlesLoaded,
 }: {
   stockId: string;
-  initialCandles: Candle[];
+  /** Candle array owned by the screen — receives live socket
+   *  updates so the chart can tick in real time without going
+   *  out and back in. */
+  liveCandles: Candle[];
+  liveBucketSeconds: number;
+  /** Called when the user picks a different time range; lets the
+   *  screen replace its candle state so subsequent live updates
+   *  fold into the new range's buckets. */
+  onCandlesLoaded: (candles: Candle[], bucketSeconds: number) => void;
 }) {
   const api = useApi();
   // Card padding is spacing.lg on both sides + the page is itself
@@ -436,20 +491,20 @@ function ChartCard({
   const width = Dimensions.get('window').width - spacing.lg * 2 - spacing.lg * 2;
   const [range, setRange] = useState<ChartRange>('1d');
   const [view, setView] = useState<'candles' | 'line'>('candles');
-  const [candles, setCandles] = useState<Candle[]>(initialCandles);
   const [reloading, setReloading] = useState(false);
 
   // Re-fetch when the user picks a different range. The first
-  // paint uses `initialCandles` from the screen's `load()` so the
-  // chart isn't blank during navigation.
+  // paint uses `liveCandles` from the screen so the chart isn't
+  // blank during navigation, and the screen keeps appending
+  // live ticks as long as the active range still matches.
   useEffect(() => {
-    if (range === '1d') return; // matches initialCandles
+    if (range === '1d') return; // matches the screen's initial load
     let cancelled = false;
     setReloading(true);
     void (async () => {
       try {
         const res = await api.priceHistory(stockId, range);
-        if (!cancelled) setCandles(res.candles);
+        if (!cancelled) onCandlesLoaded(res.candles, res.bucketSeconds);
       } catch (err) {
         console.warn('[stockwars] priceHistory failed', err);
       } finally {
@@ -459,7 +514,10 @@ function ChartCard({
     return () => {
       cancelled = true;
     };
-  }, [api, stockId, range]);
+  }, [api, stockId, range, onCandlesLoaded]);
+
+  const candles = liveCandles;
+  void liveBucketSeconds; // used by the screen's socket folder
 
   return (
     <View style={styles.card}>
@@ -609,6 +667,7 @@ const styles = StyleSheet.create({
     borderBottomColor: colors.border,
   },
   chromeBtn: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
+  chromeActions: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
   chromeTicker: { fontFamily: 'Menlo', fontSize: 16, color: colors.textPrimary, fontWeight: '700' },
 
   errorBox: {

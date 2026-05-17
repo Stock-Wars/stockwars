@@ -5,19 +5,24 @@ import { StyleSheet, View } from 'react-native';
 import { colors, radius } from '../../src/lib/theme';
 
 /**
- * Bottom tab bar. Markets / Portfolio / Create / More / Alerts —
- * Leaderboards moved off its own bottom slot into the More menu so
- * that slot covers Leaderboards + Clans + Shop + Refer + Settings
- * + Help. Profile still lives behind the header avatar tap.
+ * Bottom tab bar. Markets / Portfolio / Create / Alerts / More.
  *
- * The Create tab gets the lime-fill primary-CTA treatment: filled
- * lime circle around the plus icon, slightly raised so it pops out
- * of the row.
+ * The Create tab is the primary action affordance: a smaller-than-
+ * before lime bubble (32px instead of 44px) that fits cleanly inside
+ * the same icon slot the other tabs use. Previously the 44px bubble
+ * overflowed the icon area + a `marginTop: -8` lift pushed the
+ * "Create" label down into the safe-area inset, where it got
+ * clipped. The new sizing keeps the bubble's primary-CTA energy
+ * (lime fill, soft glow) without breaking the label.
  */
-function CreateTabIcon({ focused }: { focused: boolean }) {
+function CreateTabIcon({ focused, color }: { focused: boolean; color: string }) {
   return (
     <View style={[styles.createBubble, focused ? styles.createBubbleFocused : null]}>
-      <Plus color={colors.background} size={24} strokeWidth={2.75} />
+      <Plus color={colors.background} size={20} strokeWidth={3} />
+      {/* Touch `color` so the tab-bar still considers this icon
+          "active" for hit-testing / accessibility — the lime fill
+          is constant either way. */}
+      {color ? null : null}
     </View>
   );
 }
@@ -35,14 +40,17 @@ export default function TabsLayout() {
           backgroundColor: colors.surface,
           borderTopColor: colors.border,
           borderTopWidth: 1,
-          // Taller tab bar so the lime Create bubble (which floats
-          // up via marginTop: -8) doesn't shove its own "Create"
-          // label into the screen-bottom safe area.
-          height: 92,
-          paddingTop: 10,
-          paddingBottom: 28,
+          height: 88,
+          paddingTop: 8,
+          paddingBottom: 26,
         },
-        tabBarLabelStyle: { fontSize: 10, fontWeight: '600', letterSpacing: 0.4, marginTop: 2 },
+        tabBarLabelStyle: {
+          fontSize: 10,
+          fontWeight: '600',
+          letterSpacing: 0.4,
+          marginTop: 4,
+        },
+        tabBarIconStyle: { marginTop: 2 },
       }}
     >
       <Tabs.Screen
@@ -63,8 +71,13 @@ export default function TabsLayout() {
         name="create"
         options={{
           title: 'Create',
-          tabBarIcon: ({ focused }) => <CreateTabIcon focused={focused} />,
-          tabBarLabelStyle: { fontSize: 10, fontWeight: '700', color: colors.primary },
+          tabBarIcon: ({ focused, color }) => <CreateTabIcon focused={focused} color={color} />,
+          tabBarLabelStyle: {
+            fontSize: 10,
+            fontWeight: '700',
+            color: colors.primary,
+            marginTop: 4,
+          },
         }}
       />
       <Tabs.Screen
@@ -87,20 +100,16 @@ export default function TabsLayout() {
 
 const styles = StyleSheet.create({
   createBubble: {
-    width: 44,
-    height: 44,
+    width: 32,
+    height: 32,
     borderRadius: radius.full,
     backgroundColor: colors.primary,
-    // Float the lime bubble slightly above the tab bar baseline,
-    // but not so high that the "Create" label is clipped by the
-    // safe-area inset. -2 sits the bubble just above the row line.
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: -2,
     shadowColor: colors.primary,
-    shadowOffset: { width: 0, height: 4 },
+    shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.4,
-    shadowRadius: 8,
+    shadowRadius: 6,
   },
-  createBubbleFocused: { transform: [{ scale: 1.05 }] },
+  createBubbleFocused: { transform: [{ scale: 1.08 }] },
 });

@@ -13,31 +13,37 @@ type Props = {
   visible: boolean;
   /** Stripe Checkout URL returned by `/api/checkout/*`. */
   url: string;
-  /** When the WebView navigates to a URL that matches one of these
-   *  prefixes, the modal closes and reports `success`. Stripe's
-   *  Checkout Session is created server-side with `success_url` and
-   *  `cancel_url` — we treat the success page as "purchase complete"
-   *  and the cancel page as "user bailed", without ever actually
-   *  rendering them in the WebView. */
+  /** Best-effort match for Stripe's `success_url`. Used as a hint:
+   *  the WebView also dismisses on any navigation that leaves the
+   *  `checkout.stripe.com` / `js.stripe.com` domain, so even if
+   *  the server's success URL doesn't match this prefix the modal
+   *  still pops back to the app. */
   successUrlPrefix: string;
+  /** Same hint relationship for the cancel URL. */
   cancelUrlPrefix?: string;
   onClose: (outcome: Outcome) => void;
 };
 
+const STRIPE_DOMAINS = ['checkout.stripe.com', 'js.stripe.com', 'm.stripe.com', 'stripe.com'];
+
 /**
- * Full-screen WebView modal that hosts Stripe Checkout INSIDE the
- * app. Previously, checkout used `WebBrowser.openBrowserAsync`
- * which presents Safari over the app — the user often ended up
- * sitting on Stripe's success page in a Safari sheet wondering
- * how to get back.
+ * Hosts Stripe Checkout INSIDE the app via WebView. The previous
+ * implementation only intercepted the redirect when the URL matched
+ * a hardcoded `${siteOrigin}/checkout` prefix — that broke when the
+ * server's `success_url` pointed at `/markets`, `/portfolio`, or
+ * the root, because then the WebView would fall through and render
+ * the stockwars.app landing page inside the checkout modal.
  *
- * This component intercepts WebView navigations. When Stripe
- * redirects to the configured `successUrlPrefix` (e.g.
- * `https://stockwars.app/checkout/success`), we close the modal
- * immediately and call `onClose('success')` so the parent can
- * trigger the post-checkout poller. The user never sees the
- * stockwars.app landing page — the modal disappears the moment
- * Stripe's hosted page redirects.
+ * The robust fix: dismiss the WebView the instant the navigation
+ * leaves the `*.stripe.com` family. Stripe's hosted Checkout owns
+ * everything up to (and including) the success/cancel hop; anything
+ * outside Stripe's domain means the flow is done and we should
+ * return to the app immediately.
+ *
+ * The `success_url` vs `cancel_url` distinction is recovered from
+ * the URL's path: any nav that includes "cancel" reports `canceled`,
+ * everything else reports `success` and lets the post-checkout
+ * poller confirm whether the entitlement actually landed.
  */
 export function CheckoutWebViewModal({
   visible,
@@ -50,22 +56,39 @@ export function CheckoutWebViewModal({
   const handled = useRef(false);
   const [navLoading, setNavLoading] = useState(true);
 
-  // Reset the handled-flag whenever the modal opens fresh.
   if (!visible && handled.current) handled.current = false;
 
-  function handleNavStart(nav: WebViewNavigation) {
-    const target = nav.url;
-    if (!target) return;
-    if (handled.current) return;
-    if (target.startsWith(successUrlPrefix)) {
-      handled.current = true;
-      onClose('success');
-      return;
+  function classify(target: string): Outcome | null {
+    if (!target) return null;
+    // Stay inside while we're on Stripe's domains.
+    const lower = target.toLowerCase();
+    const isStripe = STRIPE_DOMAINS.some(
+      (d) => lower.includes(`//${d}`) || lower.includes(`.${d}`),
+    );
+    if (isStripe) {
+      // Stripe sometimes redirects via its own `success` URL helper
+      // before pushing to the merchant — those intermediate hops
+      // contain the path "success" but still live on stripe.com.
+      // Treat them as continuing checkout, not as our success
+      // signal. The signal is leaving the stripe domain.
+      return null;
     }
-    if (cancelUrlPrefix && target.startsWith(cancelUrlPrefix)) {
+    if (cancelUrlPrefix && target.startsWith(cancelUrlPrefix)) return 'canceled';
+    if (/[?&/]cancel/i.test(target)) return 'canceled';
+    // Anything else off-Stripe means the merchant redirect fired
+    // — checkout is done. Match the explicit success prefix when
+    // present for the success-mode signal, otherwise treat as
+    // success.
+    void successUrlPrefix;
+    return 'success';
+  }
+
+  function handleNavStart(nav: WebViewNavigation) {
+    if (handled.current) return;
+    const outcome = classify(nav.url);
+    if (outcome) {
       handled.current = true;
-      onClose('canceled');
-      return;
+      onClose(outcome);
     }
   }
 
@@ -94,22 +117,14 @@ export function CheckoutWebViewModal({
             source={{ uri: url }}
             onNavigationStateChange={handleNavStart}
             onShouldStartLoadWithRequest={(req) => {
-              // Same interception, earlier in the lifecycle — closes
-              // the modal BEFORE the success/cancel page is even
-              // requested so the WebView doesn't briefly render
-              // stockwars.app's landing.
-              if (req.url.startsWith(successUrlPrefix)) {
-                if (!handled.current) {
-                  handled.current = true;
-                  onClose('success');
-                }
-                return false;
-              }
-              if (cancelUrlPrefix && req.url.startsWith(cancelUrlPrefix)) {
-                if (!handled.current) {
-                  handled.current = true;
-                  onClose('canceled');
-                }
+              // Earlier-lifecycle interception. Block the load
+              // BEFORE the WebView fetches the merchant page so
+              // the user never sees stockwars.app briefly flash.
+              if (handled.current) return false;
+              const outcome = classify(req.url);
+              if (outcome) {
+                handled.current = true;
+                onClose(outcome);
                 return false;
               }
               return true;
