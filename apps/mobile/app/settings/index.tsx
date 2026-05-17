@@ -5,9 +5,7 @@ import {
   formatDollars,
 } from '@stockwars/api-client';
 import { Stack, useRouter } from 'expo-router';
-import * as WebBrowser from 'expo-web-browser';
 import {
-  Bell,
   ChevronLeft,
   Crown,
   KeyRound,
@@ -18,20 +16,13 @@ import {
   User,
 } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
-import {
-  Alert,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Switch,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
+import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { NotificationsSection } from '../../src/components/NotificationsSection';
 import { OrbitLoaderMini, OrbitLoaderScreen } from '../../src/components/OrbitLoader';
 import { useApi } from '../../src/lib/api';
 import { withAlpha } from '../../src/lib/colors';
+import { openInAppCheckout } from '../../src/lib/in-app-checkout';
 import { useSession } from '../../src/lib/session';
 import { colors, radius, spacing } from '../../src/lib/theme';
 import { useDeferredLoading } from '../../src/lib/use-deferred-loading';
@@ -62,8 +53,6 @@ export default function SettingsScreen() {
   const [purchases, setPurchases] = useState<PurchaseRow[]>([]);
   const [loadingBilling, setLoadingBilling] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [notificationsEnabled, setNotificationsEnabled] = useState(true);
-  const [emailDigest, setEmailDigest] = useState(true);
 
   const loadBilling = useCallback(async () => {
     setLoadingBilling(true);
@@ -204,24 +193,7 @@ export default function SettingsScreen() {
           ) : null}
         </Section>
 
-        <Section
-          title="Notifications"
-          subtitle="In-app bell notifications. Flip the switch to mute everything."
-        >
-          <ToggleRow
-            icon={Bell}
-            label="Notifications"
-            value={notificationsEnabled}
-            onValueChange={setNotificationsEnabled}
-          />
-          <ToggleRow
-            icon={Mail}
-            label="Email digest"
-            sub="Daily summary of activity you care about"
-            value={emailDigest}
-            onValueChange={setEmailDigest}
-          />
-        </Section>
+        <NotificationsSection />
 
         <Section title="Billing" subtitle="VIP subscription and purchase history.">
           <View style={styles.billingHero}>
@@ -484,7 +456,7 @@ function AccountSection({
             const acctPortal = clerkUser?.publicMetadata?.accountPortal;
             const fallback = 'https://stockwars.app/settings';
             const url = typeof acctPortal === 'string' && acctPortal ? acctPortal : fallback;
-            await WebBrowser.openBrowserAsync(url);
+            await openInAppCheckout(url);
           }}
           style={styles.fieldActionBtn}
         >
@@ -535,38 +507,6 @@ function FieldRow({
         <Text style={styles.fieldLabel}>{label}</Text>
         <Text style={styles.fieldValue}>{value}</Text>
       </View>
-    </View>
-  );
-}
-
-function ToggleRow({
-  icon: Icon,
-  label,
-  sub,
-  value,
-  onValueChange,
-}: {
-  icon: LucideIcon;
-  label: string;
-  sub?: string;
-  value: boolean;
-  onValueChange: (v: boolean) => void;
-}) {
-  return (
-    <View style={styles.fieldRow}>
-      <View style={[styles.fieldIcon, { backgroundColor: colors.surfaceElev }]}>
-        <Icon color={colors.textPrimary} size={16} strokeWidth={2.25} />
-      </View>
-      <View style={{ flex: 1, minWidth: 0 }}>
-        <Text style={styles.fieldLabel}>{label}</Text>
-        {sub ? <Text style={styles.fieldSub}>{sub}</Text> : null}
-      </View>
-      <Switch
-        value={value}
-        onValueChange={onValueChange}
-        trackColor={{ false: colors.surfaceElev, true: withAlpha(colors.primary, 0.6) }}
-        thumbColor={value ? colors.primary : colors.textSecondary}
-      />
     </View>
   );
 }

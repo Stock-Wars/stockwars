@@ -44,8 +44,7 @@ export default function MoreTab() {
             icon={Users}
             label="Clans"
             sub="VIP clan chat + private stocks"
-            soon
-            onPress={() => {}}
+            onPress={() => router.push('/clans')}
           />
           <Row
             icon={ShoppingBag}

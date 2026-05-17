@@ -6,14 +6,15 @@ import {
   VIP_PRICE_USD_MONTHLY,
 } from '@stockwars/config';
 import { Stack, useRouter } from 'expo-router';
-import * as WebBrowser from 'expo-web-browser';
 import { ChevronLeft, Crown, Sparkles } from 'lucide-react-native';
 import { useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { OrbitLoaderMini } from '../../src/components/OrbitLoader';
+import { VipPromptModal, VipPromptOpenerButton } from '../../src/components/VipPromptModal';
 import { useApi } from '../../src/lib/api';
 import { withAlpha } from '../../src/lib/colors';
+import { openInAppCheckout } from '../../src/lib/in-app-checkout';
 import { useSession } from '../../src/lib/session';
 import { colors, radius, spacing } from '../../src/lib/theme';
 
@@ -37,18 +38,19 @@ export default function ShopScreen() {
   const [busyTier, setBusyTier] = useState<CurrencyPackTier | 'VIP_MONTHLY' | 'VIP_YEARLY' | null>(
     null,
   );
+  const [vipPromptOpen, setVipPromptOpen] = useState(false);
 
   async function purchasePack(tier: CurrencyPackTier) {
     if (busyTier) return;
     setBusyTier(tier);
     try {
       const { url } = await api.startCurrencyPackCheckout(tier);
-      // openBrowserAsync presents Safari over the app and resolves
-      // when the user dismisses — at that point the checkout has
-      // either completed (Stripe redirected back to the success URL,
-      // which the webhook has already credited) or the user bailed.
-      // Either way reload /me to pick up any change.
-      await WebBrowser.openBrowserAsync(url);
+      // In-app SFSafariViewController (iOS) / Chrome Custom Tab
+      // (Android) — checkout never punts the user to the system
+      // browser. Resolves when they dismiss the sheet; by that point
+      // the Stripe webhook has either credited the grant or the
+      // user bailed. Reload /me either way.
+      await openInAppCheckout(url);
       await session.reload();
     } catch (err) {
       console.error('[stockwars] currency pack checkout failed', err);
@@ -67,7 +69,7 @@ export default function ShopScreen() {
     setBusyTier(key);
     try {
       const { url } = await api.startVipCheckout(plan);
-      await WebBrowser.openBrowserAsync(url);
+      await openInAppCheckout(url);
       await session.reload();
     } catch (err) {
       console.error('[stockwars] vip checkout failed', err);
@@ -163,6 +165,9 @@ export default function ShopScreen() {
               )}
             </Pressable>
           </View>
+          <View style={{ marginTop: spacing.sm }}>
+            <VipPromptOpenerButton onOpen={() => setVipPromptOpen(true)} />
+          </View>
         </View>
 
         <Text style={styles.legal}>
@@ -170,6 +175,7 @@ export default function ShopScreen() {
           securities. 13+ only.
         </Text>
       </ScrollView>
+      <VipPromptModal visible={vipPromptOpen} onClose={() => setVipPromptOpen(false)} />
     </View>
   );
 }

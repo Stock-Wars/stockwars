@@ -11,10 +11,10 @@ import { ChevronLeft, Eye, Flame } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
 import { Dimensions, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { CandlestickChart } from '../../src/components/CandlestickChart';
 import { ChangeBadge } from '../../src/components/ChangeBadge';
 import { OrbitLoaderScreen } from '../../src/components/OrbitLoader';
 import { ShareButton } from '../../src/components/ShareButton';
-import { Sparkline } from '../../src/components/Sparkline';
 import { StockComments } from '../../src/components/StockComments';
 import { StockImage, stockNameColor } from '../../src/components/StockImage';
 import { TradePanel } from '../../src/components/TradePanel';
@@ -379,19 +379,21 @@ function Identity({
   );
 }
 
-function ChartCard({ candles, priceChangePct }: { candles: Candle[]; priceChangePct: number }) {
+function ChartCard({ candles }: { candles: Candle[]; priceChangePct: number }) {
+  // Card padding is spacing.lg on both sides + the page is itself
+  // padded spacing.lg on both sides — subtract both to get the
+  // inner chart width.
   const width = Dimensions.get('window').width - spacing.lg * 2 - spacing.lg * 2;
-  const stroke = priceChangePct >= 0 ? colors.success : colors.danger;
   return (
     <View style={styles.card}>
       <View style={styles.cardHeader}>
         <Text style={styles.cardTitle}>1 day</Text>
-        <Text style={styles.dim}>auto-bucketed</Text>
+        <Text style={styles.dim}>OHLC · auto-bucketed</Text>
       </View>
       {candles.length === 0 ? (
         <Text style={styles.emptyCopy}>No trades yet.</Text>
       ) : (
-        <Sparkline candles={candles} width={width} height={160} strokeColor={stroke} />
+        <CandlestickChart candles={candles} width={width} height={180} />
       )}
     </View>
   );
