@@ -11,25 +11,39 @@ import type { Stock } from '@stockwars/db';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
+  ClanDisbandedError,
+  ClanNotFoundError,
   CooldownActiveError,
-  CreatorCapExceededError,
-  DailyExtractionExceededError,
   InsufficientBalanceError,
   InsufficientHoldingError,
   InsufficientSellableValueError,
   MinTradeError,
   MonthlyLimitReachedError,
+  NotClanMemberError,
   ProfanityRejectedError,
+  StockNameTakenError,
   StockNotFoundError,
   StockNotTradableError,
   TickerTakenError,
 } from '../lib/errors.js';
 import { prisma } from '../lib/prisma.js';
 import { toHoldingDTO, toStockDTO, toTradeDTO } from '../lib/serialize.js';
+import {
+  TOMBSTONE_COSMETICS,
+  USER_COSMETICS_SELECT,
+  toUserCosmetics,
+} from '../lib/user-cosmetics.js';
 import { requireUser } from '../middleware/auth.js';
+import { requireNotBanned } from '../middleware/require-not-banned.js';
 import { isStockTrending } from '../services/discovery.js';
 import { recordStockView, toggleStockLike } from '../services/stock-engagement.js';
-import { createStock } from '../services/stocks.js';
+import {
+  InvalidVipBrandingError,
+  StockNameRejectedError,
+  VipRequiredError,
+  createStock,
+  updateStockBranding,
+} from '../services/stocks.js';
 import { executeBuy, executeSell } from '../services/trades.js';
 
 const CreateStockBody = z.object({
@@ -40,6 +54,41 @@ const CreateStockBody = z.object({
     .regex(/^[A-Za-z0-9]+$/, 'Ticker must be alphanumeric (A-Z, 0-9 only)'),
   displayName: z.string().min(1).max(50),
   description: z.string().max(280).optional(),
+  // Phase 7 VIP-only branding. Service-layer rejects with 403 if the
+  // creator isn't VIP — we accept the keys at parse time so the
+  // payload shape is uniform across tiers.
+  customColorPrimary: z.string().max(16).optional(),
+  customColorAccent: z.string().max(16).optional(),
+  customGlyphId: z.string().max(32).optional(),
+  customDescription: z.string().max(200).optional(),
+  // VIP-uploaded stock tile URL. Comes back from the pending-upload
+  // route as a `data:image/...;base64,...` URL whose length is
+  // dominated by the encoded image bytes — a 1.5 MB raw image (the
+  // storage layer's hard cap) is ~2.1 MB encoded. The ceiling here is
+  // a sanity bound that catches grossly malformed input without
+  // rejecting a normal photo upload; size + MIME are validated by
+  // the storage helper itself, which is the source of truth.
+  customImageUrl: z.string().max(2_500_000).optional(),
+  // VIP Clans: scope the new stock to a clan. Service verifies the
+  // caller is a current member of the named clan before persisting.
+  clanId: z.string().min(1).max(64).optional(),
+  // VIP verified checkmark — defaults true at the service layer
+  // when the creator is VIP. Surfaced here so the create form can
+  // let VIPs launch with the lime tick OFF for a subtler look.
+  // Non-VIP requests carrying this key are silently ignored
+  // (service auto-clears it).
+  isVerified: z.boolean().optional(),
+});
+
+const UpdateBrandingBody = z.object({
+  customColorPrimary: z.string().max(16).nullable().optional(),
+  customColorAccent: z.string().max(16).nullable().optional(),
+  customGlyphId: z.string().max(32).nullable().optional(),
+  customDescription: z.string().max(200).nullable().optional(),
+  // VIP-only: toggleable lime checkmark next to the ticker. Defaults
+  // to true for stocks created while VIP — but creators can flip it
+  // off (subtler look) or back on from the branding page.
+  isVerified: z.boolean().optional(),
 });
 
 const TradeBody = z.object({
@@ -61,6 +110,8 @@ const ListQuery = z.object({
 
 export async function stockRoutes(app: FastifyInstance): Promise<void> {
   app.post('/api/stocks', async (req, reply) => {
+    const ok = await requireNotBanned(req, reply);
+    if (!ok) return reply;
     const user = requireUser(req);
     const parsed = CreateStockBody.safeParse(req.body);
     if (!parsed.success) {
@@ -73,13 +124,30 @@ export async function stockRoutes(app: FastifyInstance): Promise<void> {
         ticker: parsed.data.ticker,
         displayName: parsed.data.displayName,
         description: parsed.data.description ?? null,
+        customColorPrimary: parsed.data.customColorPrimary ?? null,
+        customColorAccent: parsed.data.customColorAccent ?? null,
+        customGlyphId: parsed.data.customGlyphId ?? null,
+        customDescription: parsed.data.customDescription ?? null,
+        customImageUrl: parsed.data.customImageUrl ?? null,
+        clanId: parsed.data.clanId ?? null,
+        isVerified: parsed.data.isVerified,
       });
       return {
         stock: toStockDTO(result.stock),
         holding: toHoldingDTO(result.holding),
         balanceCents: result.newBalanceCents.toString(),
+        autoFlaggedReport: result.autoFlaggedReport,
       };
     } catch (err) {
+      if (err instanceof StockNameRejectedError) {
+        reply.code(400).send({
+          error: err.code,
+          rule: err.rule,
+          field: err.field,
+          ...(err.detail !== undefined ? { detail: err.detail } : {}),
+        });
+        return reply;
+      }
       if (err instanceof InsufficientBalanceError) {
         const needed = STOCK_CREATION_COST_CENTS + CREATOR_INITIAL_BUYIN_CENTS;
         reply.code(402).send({
@@ -116,6 +184,14 @@ export async function stockRoutes(app: FastifyInstance): Promise<void> {
           .send({ error: 'ticker_taken', ticker: err.ticker, message: 'That ticker is taken.' });
         return reply;
       }
+      if (err instanceof StockNameTakenError) {
+        reply.code(409).send({
+          error: 'stock_name_taken',
+          displayName: err.displayName,
+          message: 'That stock name is already in use. Pick a different one.',
+        });
+        return reply;
+      }
       if (err instanceof ProfanityRejectedError) {
         reply.code(400).send({
           error: 'profanity_rejected',
@@ -124,11 +200,74 @@ export async function stockRoutes(app: FastifyInstance): Promise<void> {
         });
         return reply;
       }
+      if (err instanceof VipRequiredError) {
+        reply.code(403).send({
+          error: 'vip_required',
+          feature: err.feature,
+          message: 'VIP required for custom stock branding.',
+        });
+        return reply;
+      }
+      if (err instanceof InvalidVipBrandingError) {
+        reply.code(400).send({
+          error: 'invalid_vip_branding',
+          field: err.field,
+        });
+        return reply;
+      }
+      if (err instanceof ClanNotFoundError) {
+        reply.code(404).send({ error: 'clan_not_found' });
+        return reply;
+      }
+      if (err instanceof ClanDisbandedError) {
+        reply.code(410).send({ error: 'clan_disbanded' });
+        return reply;
+      }
+      if (err instanceof NotClanMemberError) {
+        reply.code(403).send({ error: 'not_clan_member' });
+        return reply;
+      }
+      throw err;
+    }
+  });
+
+  app.patch('/api/stocks/:stockId/branding', async (req, reply) => {
+    const ok = await requireNotBanned(req, reply);
+    if (!ok) return reply;
+    const user = requireUser(req);
+    const { stockId } = req.params as { stockId: string };
+    const parsed = UpdateBrandingBody.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'invalid_body', issues: parsed.error.flatten() });
+    }
+    try {
+      const stock = await updateStockBranding({
+        userId: user.id,
+        stockId,
+        customColorPrimary: parsed.data.customColorPrimary,
+        customColorAccent: parsed.data.customColorAccent,
+        customGlyphId: parsed.data.customGlyphId,
+        customDescription: parsed.data.customDescription,
+        isVerified: parsed.data.isVerified,
+      });
+      return { stock: toStockDTO(stock) };
+    } catch (err) {
+      if (err instanceof StockNotFoundError) {
+        return reply.code(404).send({ error: 'stock_not_found' });
+      }
+      if (err instanceof VipRequiredError) {
+        return reply.code(403).send({ error: 'vip_required', feature: err.feature });
+      }
+      if (err instanceof InvalidVipBrandingError) {
+        return reply.code(400).send({ error: 'invalid_vip_branding', field: err.field });
+      }
       throw err;
     }
   });
 
   app.post('/api/stocks/:stockId/buy', async (req, reply) => {
+    const ok = await requireNotBanned(req, reply);
+    if (!ok) return reply;
     const user = requireUser(req);
     const { stockId } = req.params as { stockId: string };
     const parsed = TradeBody.safeParse(req.body);
@@ -168,6 +307,8 @@ export async function stockRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post('/api/stocks/:stockId/sell', async (req, reply) => {
+    const ok = await requireNotBanned(req, reply);
+    if (!ok) return reply;
     const user = requireUser(req);
     const { stockId } = req.params as { stockId: string };
     const parsed = TradeBody.safeParse(req.body);
@@ -216,7 +357,9 @@ export async function stockRoutes(app: FastifyInstance): Promise<void> {
     return recordStockView({ userId: user.id, stockId });
   });
 
-  app.post('/api/stocks/:stockId/like', async (req) => {
+  app.post('/api/stocks/:stockId/like', async (req, reply) => {
+    const ok = await requireNotBanned(req, reply);
+    if (!ok) return reply;
     const user = requireUser(req);
     const { stockId } = req.params as { stockId: string };
     return toggleStockLike({
@@ -241,7 +384,10 @@ export async function stockRoutes(app: FastifyInstance): Promise<void> {
           : { volume24hCents: 'desc' as const };
 
     const stocks = await prisma.stock.findMany({
-      where: { status: { in: ['ACTIVE', 'LISTED'] } },
+      // Global market list — clan-scoped stocks are filtered out and
+      // surface only on /api/clans/:slug/stocks where membership is
+      // checked.
+      where: { status: { in: ['ACTIVE', 'LISTED'] }, clanId: null },
       orderBy,
       take: parsed.limit + 1,
       ...(parsed.cursor ? { cursor: { id: parsed.cursor }, skip: 1 } : {}),
@@ -260,7 +406,9 @@ export async function stockRoutes(app: FastifyInstance): Promise<void> {
     const viewer = requireUser(req);
     const { ticker } = req.params as { ticker: string };
     const stock = await prisma.stock.findUnique({ where: { ticker: ticker.toUpperCase() } });
-    if (!stock) {
+    // Force-deleted stocks 404 even when looked up by their (renamed)
+    // ticker — they're not part of the live roster anymore.
+    if (!stock || stock.forceDeletedAt !== null) {
       reply.code(404).send({ error: 'stock_not_found' });
       return reply;
     }
@@ -271,7 +419,7 @@ export async function stockRoutes(app: FastifyInstance): Promise<void> {
     const viewer = requireUser(req);
     const { stockId } = req.params as { stockId: string };
     const stock = await prisma.stock.findUnique({ where: { id: stockId } });
-    if (!stock) {
+    if (!stock || stock.forceDeletedAt !== null) {
       reply.code(404).send({ error: 'stock_not_found' });
       return reply;
     }
@@ -281,6 +429,17 @@ export async function stockRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/stocks/:stockId/price-history', async (req, reply) => {
     requireUser(req);
     const { stockId } = req.params as { stockId: string };
+    // Force-deleted stocks 404 their price history too — the chart is
+    // pointless once the stock is gone, and the detail page already
+    // 404s anyway.
+    const guard = await prisma.stock.findUnique({
+      where: { id: stockId },
+      select: { forceDeletedAt: true },
+    });
+    if (guard && guard.forceDeletedAt !== null) {
+      reply.code(404).send({ error: 'stock_not_found' });
+      return reply;
+    }
     const parsed = PriceHistoryQuery.safeParse(req.query);
     if (!parsed.success) {
       reply.code(400).send({ error: 'invalid_query', issues: parsed.error.flatten() });
@@ -559,17 +718,40 @@ async function stockDetailPayload(stock: Stock, viewerUserId: string) {
         where: { stockId: stock.id },
         orderBy: { shares: 'desc' },
         take: 50,
-        include: { user: { select: { id: true, username: true, isDeleted: true } } },
+        include: {
+          user: {
+            select: {
+              id: true,
+              username: true,
+              isDeleted: true,
+              ...USER_COSMETICS_SELECT,
+            },
+          },
+        },
       }),
       prisma.trade.findMany({
         where: { stockId: stock.id },
         orderBy: { createdAt: 'desc' },
         take: 50,
-        include: { user: { select: { id: true, username: true, isDeleted: true } } },
+        include: {
+          user: {
+            select: {
+              id: true,
+              username: true,
+              isDeleted: true,
+              ...USER_COSMETICS_SELECT,
+            },
+          },
+        },
       }),
       prisma.user.findUnique({
         where: { id: stock.creatorId },
-        select: { id: true, username: true, isDeleted: true },
+        select: {
+          id: true,
+          username: true,
+          isDeleted: true,
+          ...USER_COSMETICS_SELECT,
+        },
       }),
       prisma.holding.findUnique({
         where: { userId_stockId: { userId: viewerUserId, stockId: stock.id } },
@@ -587,16 +769,17 @@ async function stockDetailPayload(stock: Stock, viewerUserId: string) {
       }),
     ]);
 
-  // Denominator MUST be TOTAL_SUPPLY, not stock.sharesOut — the 30% creator
-  // cap and the 20% concentration warning are both written against TOTAL_SUPPLY
-  // server-side, so the percentages users see have to match. Using sharesOut
-  // would show "100%" the instant the creator buys $500 of a fresh stock.
+  // Denominator MUST be TOTAL_SUPPLY, not stock.sharesOut — the 20%
+  // concentration warning is written against TOTAL_SUPPLY server-side,
+  // so the percentages users see have to match. Using sharesOut would
+  // show "100%" the instant the creator buys $500 of a fresh stock.
   const top = topHoldings.map((h) => ({
     userId: h.userId,
     username: tombstoneUsername(h.user),
     shares: h.shares.toString(),
     pctOfSupply: Number((h.shares * 10_000n) / TOTAL_SUPPLY) / 100,
     isCreator: h.userId === stock.creatorId,
+    ...(h.user.isDeleted ? TOMBSTONE_COSMETICS : toUserCosmetics(h.user)),
   }));
   const concentrationWarning = top.some((h) => !h.isCreator && h.pctOfSupply >= 20);
 
@@ -643,12 +826,19 @@ async function stockDetailPayload(stock: Stock, viewerUserId: string) {
 
   return {
     stock: toStockDTO(stock),
-    creator: creator ? { id: creator.id, username: tombstoneUsername(creator) } : null,
+    creator: creator
+      ? {
+          id: creator.id,
+          username: tombstoneUsername(creator),
+          ...(creator.isDeleted ? TOMBSTONE_COSMETICS : toUserCosmetics(creator)),
+        }
+      : null,
     topHolders: top,
     concentrationWarning,
     recentTrades: recentTrades.map((t) => ({
       ...toTradeDTO(t),
       username: tombstoneUsername(t.user),
+      ...(t.user.isDeleted ? TOMBSTONE_COSMETICS : toUserCosmetics(t.user)),
     })),
     priceChangePct,
     priceChangeWindow,
@@ -709,25 +899,6 @@ function mapTradeError(err: unknown, reply: import('fastify').FastifyReply) {
       attemptedCents: err.attemptedCents.toString(),
       minCents: err.minCents.toString(),
       message: 'Minimum trade is $1.00.',
-    });
-    return reply;
-  }
-  if (err instanceof CreatorCapExceededError) {
-    reply.code(400).send({
-      error: 'creator_cap_exceeded',
-      attemptedShares: err.attemptedShares.toString(),
-      maxShares: err.maxShares.toString(),
-      message: 'Creators cannot hold more than 30% of their own stock.',
-    });
-    return reply;
-  }
-  if (err instanceof DailyExtractionExceededError) {
-    reply.code(429).send({
-      error: 'daily_extraction_exceeded',
-      soldTodayCents: err.soldTodayCents.toString(),
-      attemptedCents: err.attemptedCents.toString(),
-      capCents: err.capCents.toString(),
-      message: 'You have hit the daily $25,000 sell cap on your own stock.',
     });
     return reply;
   }

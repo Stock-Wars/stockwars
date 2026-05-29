@@ -2,6 +2,7 @@
 
 import { useAuthedApi } from '@/lib/use-authed-api';
 import type {
+  ClanLeaderboardRow,
   CreatorRow,
   LeaderboardPeriod,
   StockLeaderboardRow,
@@ -11,13 +12,16 @@ import { useCallback, useEffect, useState } from 'react';
 
 const PAGE_SIZE = 50;
 
-export type LeaderboardTab = 'traders' | 'creators' | 'stocks';
+export type LeaderboardTab = 'traders' | 'creators' | 'stocks' | 'clans';
+export type ClanSort = 'members' | 'networth';
 
 type RowOf<T extends LeaderboardTab> = T extends 'traders'
   ? TraderRow
   : T extends 'creators'
     ? CreatorRow
-    : StockLeaderboardRow;
+    : T extends 'stocks'
+      ? StockLeaderboardRow
+      : ClanLeaderboardRow;
 
 type State<T extends LeaderboardTab> = {
   rows: RowOf<T>[];
@@ -31,10 +35,14 @@ type State<T extends LeaderboardTab> = {
  * key — switching tabs resets the page; "Load more" appends. All
  * three boards now respect `period` (Phase 4 follow-up made
  * creators + stocks accept all_time alongside the existing weekly).
+ *
+ * Clans tab ignores `period` (the leaderboard is current-state, not
+ * windowed) and reads `clanSort` to pick the ranking dimension.
  */
 export function useLeaderboard<T extends LeaderboardTab>(
   tab: T,
   period: LeaderboardPeriod,
+  clanSort: ClanSort = 'members',
 ): {
   state: State<T>;
   loadMore: () => void;
@@ -57,10 +65,17 @@ export function useLeaderboard<T extends LeaderboardTab>(
         } else if (tab === 'creators') {
           const res = await api.leaderboardCreators({ period, limit: PAGE_SIZE, offset });
           rows = res.rows as RowOf<T>[];
-        } else {
+        } else if (tab === 'stocks') {
           // Unified Stocks board — composite (currentPrice + weekly bps)
           // ranking handled server-side. No direction/sub-mode needed.
           const res = await api.leaderboardStocks({ period, limit: PAGE_SIZE, offset });
+          rows = res.rows as RowOf<T>[];
+        } else {
+          const res = await api.leaderboardClans({
+            sort: clanSort,
+            limit: PAGE_SIZE,
+            offset,
+          });
           rows = res.rows as RowOf<T>[];
         }
         return rows;
@@ -68,7 +83,7 @@ export function useLeaderboard<T extends LeaderboardTab>(
         return null;
       }
     },
-    [api, tab, period],
+    [api, tab, period, clanSort],
   );
 
   useEffect(() => {

@@ -1,7 +1,9 @@
+import { Prisma } from '@prisma/client';
 import { STARTING_BALANCE_CENTS } from '@stockwars/config';
 import type { User } from '@stockwars/db';
 import type { FastifyBaseLogger } from 'fastify';
 import { env } from '../config.js';
+import { identifyUser, trackEvent } from '../lib/analytics.js';
 import { getClerkClient } from '../lib/clerk.js';
 import { generateUniqueReferralCode, isGuestEmail } from '../lib/codes.js';
 import { prisma } from '../lib/prisma.js';
@@ -130,19 +132,40 @@ export async function provisionUserFromClerk(
     // (rare — only when Clerk + Postgres independently picked the same
     // suffix), so resolve here too.
     const usernameToWrite = await safeUsernameForRow(tx, desiredUsername, null);
-    await tx.user.create({
-      data: {
-        clerkId,
-        username: usernameToWrite,
-        email,
-        cashBalance: 0n,
-        referralCode,
-        referredByUserId: referrer?.id ?? null,
-        accountClaimedAt: isGuest ? null : now,
-        firstSessionAt: now,
-        lastSessionAt: now,
-      },
-    });
+    try {
+      await tx.user.create({
+        data: {
+          clerkId,
+          username: usernameToWrite,
+          email,
+          cashBalance: 0n,
+          referralCode,
+          referredByUserId: referrer?.id ?? null,
+          accountClaimedAt: isGuest ? null : now,
+          firstSessionAt: now,
+          lastSessionAt: now,
+        },
+      });
+    } catch (err) {
+      // Two requests for the same brand-new Clerk session can both
+      // pass the byClerkId re-check above (their tx snapshots taken
+      // before either commits), then both try the insert. Postgres
+      // serializes them — one wins, the other lands here with
+      // P2002 on `clerkId`. The winner did the work; we just return
+      // and treat this as branch 1 (user already exists). The
+      // signup bonus stays single-payer because the winner's
+      // applyBalanceChange runs with the externalRef, and a second
+      // call with the same externalRef would idempotency-short-
+      // circuit anyway.
+      if (
+        err instanceof Prisma.PrismaClientKnownRequestError &&
+        err.code === 'P2002' &&
+        (err.meta?.target as string[] | undefined)?.includes('clerkId')
+      ) {
+        return;
+      }
+      throw err;
+    }
 
     const created = await tx.user.findUniqueOrThrow({ where: { clerkId } });
     await applyBalanceChange(
@@ -159,6 +182,29 @@ export async function provisionUserFromClerk(
 
   const finalUser = await prisma.user.findUnique({ where: { clerkId } });
   if (!finalUser) return null;
+
+  // Phase 6.5: identify the just-provisioned user so PostHog can fold
+  // any prior anonymous events from this browser into the canonical
+  // identity. Fires on every provision call (cheap; PostHog dedupes
+  // by distinctId), but the `guest_account_created` / `signin_completed`
+  // events are gated on `justCreated` so we don't spam them on every
+  // authed request.
+  identifyUser(finalUser.id, {
+    is_guest: isGuest,
+    username: finalUser.username,
+    ...(finalUser.email ? { email: finalUser.email } : {}),
+    signed_up_at: finalUser.firstSessionAt?.toISOString() ?? null,
+    referred_by_user_id: finalUser.referredByUserId,
+  });
+  if (justCreated) {
+    trackEvent({
+      userId: finalUser.id,
+      event: isGuest ? 'guest_account_created' : 'signin_completed',
+      properties: {
+        referred_by_user_id: finalUser.referredByUserId,
+      },
+    });
+  }
   return { user: finalUser, justCreated };
 }
 

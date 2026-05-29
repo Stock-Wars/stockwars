@@ -15,6 +15,15 @@ export type CreateGuestResponse = {
   username: string | null;
 };
 
+/** Stock-creation quota usage for the current calendar month (UTC).
+ *  `limit` is 10 for free users and 30 for VIPs. `resetAt` is the UTC
+ *  start of the next month, when the count rolls back to zero. */
+export type MonthlyStockUsage = {
+  used: number;
+  limit: number;
+  resetAt: string;
+};
+
 export type MeResponse = {
   user: {
     id: string;
@@ -22,6 +31,9 @@ export type MeResponse = {
     email: string | null;
     cashBalance: string;
     isAdmin: boolean;
+    /** Phase 6 follow-up: read-only admin role. Watchers can see the
+     *  admin pages but every mutating endpoint 403s them. */
+    isWatcher: boolean;
     hasPurchasedStarterPack: boolean;
     referralCode: string;
     referralCount: number;
@@ -30,7 +42,39 @@ export type MeResponse = {
     createdAt: string;
     accountClaimedAt: string | null;
     cosmeticUnlockedAt: string | null;
+    // Phase 6 follow-up: ban state for the BanOverlay. /api/me is the
+    // one route the auth middleware lets banned users hit so the
+    // client can detect + render the overlay.
+    isBanned: boolean;
+    banReason: string | null;
+    activeBanUntil: string | null;
+    // Phase 6.6: comment-only ban window. Surfaced so the BanOverlay
+    // can also impassably gate on a comment ban (was a silent
+    // server-side block before).
+    commentBannedUntil: string | null;
+    // Phase 7: VIP entitlement (server-derived from Subscription on
+    // every request) + curated cosmetic state. The customization UI
+    // gates on `isVip`; the cosmetic fields drive how the user's
+    // username renders everywhere via <StyledUsername />.
+    isVip: boolean;
+    vipUsernameColor: string | null;
+    vipUsernameGlow: boolean;
+    vipBadgeIds: string[];
+    /** VIP-uploaded avatar image URL. When set, the avatar circle
+     *  renders this image instead of the lime-tinted initial. */
+    profileImageUrl: string | null;
+    /** Phase 7 follow-on: live prestige tiers (Mythic only when not
+     *  revoked). The user's full collection — drives the showcase. */
+    prestigeBadges: PrestigeTier[];
+    /** Tier the user equipped (nullable). */
+    equippedBadge: PrestigeTier | null;
+    /** Server-derived: equipped if owned, else highest live tier.
+     *  The single tier rendered next to the username everywhere. */
+    effectiveBadge: PrestigeTier | null;
   };
+  /** Stock-creation usage for the current UTC month + the cap that
+   *  applies to this user's tier. Drives the create-page meter. */
+  monthlyStocks: MonthlyStockUsage;
 };
 
 export type SessionStartResponse = {
@@ -48,6 +92,10 @@ export type ClaimStreakResponse = {
 };
 
 export type PublicProfile = {
+  /** Phase 6: User.id surfaced so the profile page's Report button can
+   *  target it. Username → id is already implicitly public via the
+   *  leaderboards endpoints; this just avoids a second round-trip. */
+  id: string;
   username: string;
   claimed: boolean;
   joinedAt: string;
@@ -60,6 +108,35 @@ export type PublicProfile = {
      * current week (Sun 00:00 UTC). Negative on a losing week. */
     weeklyRealizedPnlCents: string;
   };
+  /** Stock-creation usage for the current UTC month + the cap that
+   *  applies to this user's tier (10 free, 30 VIP). Drives the usage
+   *  bar on the profile and create-stock pages. */
+  monthlyStocks: MonthlyStockUsage;
+  // Phase 7 follow-on: cosmetic + prestige plumbing.
+  vipUsernameColor: string | null;
+  vipUsernameGlow: boolean;
+  vipBadgeIds: string[];
+  profileImageUrl: string | null;
+  prestigeBadges: PrestigeTier[];
+  equippedBadge: PrestigeTier | null;
+  effectiveBadge: PrestigeTier | null;
+};
+
+/**
+ * Public clan summary. Same role as PublicProfile / PublicStock — feeds
+ * SSR metadata + OG image generation on /clans/[slug]. No member
+ * roster or invite state here; that surface stays inside the
+ * authenticated `GET /api/clans/:slug` route.
+ */
+export type PublicClan = {
+  slug: string;
+  name: string;
+  description: string | null;
+  imageUrl: string | null;
+  memberCount: number;
+  visibility: 'PUBLIC' | 'INVITE_ONLY';
+  stocksCount: number;
+  createdAt: string;
 };
 
 /**
@@ -145,6 +222,9 @@ export type PublicUserStocksResponse = {
     marketCapCents: string;
     holderCount: number;
     listed: boolean;
+    customImageUrl: string | null;
+    customColorPrimary: string | null;
+    customColorAccent: string | null;
   }>;
 };
 
@@ -158,6 +238,9 @@ export type PublicUserTradesResponse = {
     shares: string;
     totalCents: string;
     createdAt: string;
+    customImageUrl: string | null;
+    customColorPrimary: string | null;
+    customColorAccent: string | null;
   }>;
 };
 
@@ -188,6 +271,18 @@ export type StockDTO = {
   createdAt: string;
   lastTradedAt: string;
   listedAt: string | null;
+  // Phase 7: VIP creator persistence. `isVerified` is the lime-check
+  // shown next to the ticker; the custom* fields drive StockImage's
+  // tile color + glyph and the optional 200-char description.
+  // All four persist across creator's VIP lapses.
+  isVerified: boolean;
+  customColorPrimary: string | null;
+  customColorAccent: string | null;
+  customGlyphId: string | null;
+  customDescription: string | null;
+  /** VIP-uploaded stock tile image URL. When set, the StockImage
+   *  renders this instead of the auto-generated tile / palette. */
+  customImageUrl: string | null;
 };
 
 export type HoldingDTO = {
@@ -222,16 +317,18 @@ export type StockListResponse = {
 
 export type StockDetailResponse = {
   stock: StockDTO;
-  creator: { id: string; username: string } | null;
-  topHolders: Array<{
-    userId: string;
-    username: string;
-    shares: string;
-    pctOfSupply: number;
-    isCreator: boolean;
-  }>;
+  creator: ({ id: string; username: string } & UserCosmeticsBundle) | null;
+  topHolders: Array<
+    {
+      userId: string;
+      username: string;
+      shares: string;
+      pctOfSupply: number;
+      isCreator: boolean;
+    } & UserCosmeticsBundle
+  >;
   concentrationWarning: boolean;
-  recentTrades: Array<TradeDTO & { username: string }>;
+  recentTrades: Array<TradeDTO & { username: string } & UserCosmeticsBundle>;
   /**
    * Price change as a percentage. Always non-null — the window flips between
    * "24h" (stocks > 24h old) and "since_launch" (newer stocks) so the UI
@@ -359,7 +456,7 @@ export type CommentDTO = {
   body: string;
   createdAt: string;
   parentId: string | null;
-  user: { id: string; username: string };
+  user: { id: string; username: string } & UserCosmeticsBundle;
   holderInfo: CommentHolderInfo;
   /** Number of non-deleted replies. Always 0 for replies (one-level rule). */
   replyCount: number;
@@ -409,6 +506,56 @@ export type ReactionChangedEvent = {
   counts: ReactionCounts;
 };
 
+// Phase 7 follow-on: prestige badge types.
+export type PrestigeTier = 'BRONZE' | 'SILVER' | 'GOLD' | 'PLATINUM' | 'MYTHIC';
+export type BadgeEarnSource = 'PAID' | 'GRIND' | 'HYBRID';
+
+export type UserBadgeRow = {
+  tier: PrestigeTier;
+  earnedVia: BadgeEarnSource;
+  earnedAt: string;
+  revokedAt: string | null;
+};
+
+export type MythicHolderResponse = {
+  holder: {
+    userId: string;
+    username: string;
+    earnedAt: string;
+  } | null;
+};
+
+export type TierProgressResponse = {
+  tiers: Array<{
+    tier: PrestigeTier;
+    owned: boolean;
+    earnedAt: string | null;
+    earnedVia: BadgeEarnSource | null;
+    /** Hard floor — the user MUST meet this. Currently always
+     *  net-worth based. `current` and `target` are pre-formatted
+     *  strings so the UI doesn't reformat BigInt; `progress` is 0-100
+     *  for the locked-tier progress bar. */
+    required: {
+      label: string;
+      current: string;
+      target: string;
+      progress: number;
+      met: boolean;
+    };
+    /** Supplemental paths — at least one must match. Order is the
+     *  display order; the UI shows them as a "one of the following"
+     *  list with a check next to met items. */
+    anyOf: Array<{
+      label: string;
+      met: boolean;
+    }>;
+  }>;
+  /** Tier the user explicitly equipped (nullable). */
+  equippedBadge: PrestigeTier | null;
+  /** Server-derived: equipped if owned, else highest live tier. */
+  effectiveBadge: PrestigeTier | null;
+};
+
 export type NotificationKind =
   | 'COMMENT_ON_HELD_STOCK'
   | 'REPLY_TO_YOUR_COMMENT'
@@ -419,7 +566,27 @@ export type NotificationKind =
   | 'LEADERBOARD_RANK_CREATOR'
   | 'LEADERBOARD_RANK_STOCK'
   | 'LIKE_ON_YOUR_STOCK'
-  | 'REFERRAL_PAID';
+  | 'REFERRAL_PAID'
+  | 'STOCK_FORCE_DELETED'
+  | 'STRIKE_ISSUED'
+  | 'STOCK_FORCE_RENAMED'
+  | 'ROLE_CHANGED'
+  // Phase 6.6: comment-ban lifecycle + Strike-2 expiry. Honor
+  // `notifyAdminActions` server-side; the client just renders.
+  | 'COMMENT_BANNED'
+  | 'COMMENT_UNBANNED'
+  | 'STRIKE_EXPIRED'
+  // Admin manually adjusted the user's cash balance. Preview
+  // carries the signed amount + admin reason. Honors
+  // `notifyAdminActions`.
+  | 'BALANCE_ADJUSTED'
+  // Phase 7 follow-on: a Stripe purchase completed (currency pack,
+  // VIP first invoice, or VIP renewal). Single kind for all three;
+  // preview text carries the specifics.
+  | 'PURCHASE_COMPLETED'
+  // Phase 7 follow-on: prestige badge earned, lost (Mythic transferred
+  // away), or regained. Preview text carries the tier + earn path.
+  | 'BADGE_EARNED';
 
 /**
  * Per-recipient notification preferences. `notificationsEnabled` is
@@ -488,6 +655,23 @@ export type LeaderboardCategory =
   | 'TOP_CREATORS_WEEKLY'
   | 'TOP_STOCKS_WEEKLY';
 
+// Phase 7 follow-on: shared cosmetic + prestige fields. Every
+// cross-user DTO carries the same shape, so consumers can render
+// styled usernames + the equipped-badge inline without per-DTO
+// branching. `effectiveBadge` is the one consumers normally render
+// — it resolves the equipped pick (or falls back to highest tier)
+// server-side.
+export type UserCosmeticsBundle = {
+  vipUsernameColor: string | null;
+  vipUsernameGlow: boolean;
+  vipBadgeIds: string[];
+  /** VIP-uploaded avatar image URL — null when not set. */
+  profileImageUrl: string | null;
+  prestigeBadges: PrestigeTier[];
+  equippedBadge: PrestigeTier | null;
+  effectiveBadge: PrestigeTier | null;
+};
+
 export type TraderRow = {
   rank: number;
   userId: string;
@@ -499,7 +683,7 @@ export type TraderRow = {
    * Null on the all-time board; set (signed) on the weekly board.
    */
   weekGainCents: string | null;
-};
+} & UserCosmeticsBundle;
 
 export type CreatorRow = {
   rank: number;
@@ -524,7 +708,7 @@ export type CreatorRow = {
     /** Centi-cents — feed straight into formatPrice. */
     priceCentiCents: string;
   } | null;
-};
+} & UserCosmeticsBundle;
 
 export type StockLeaderboardRow = {
   rank: number;
@@ -535,6 +719,9 @@ export type StockLeaderboardRow = {
   volumeCents: string;
   /** Centi-cents — feed straight into formatPrice for sub-penny precision. */
   currentPriceCentiCents: string;
+  customImageUrl: string | null;
+  customColorPrimary: string | null;
+  customColorAccent: string | null;
   /**
    * Price change in basis points over the requested period:
    *   - weekly:    bps vs the latest PriceHistory before weekStart
@@ -574,6 +761,23 @@ export type DiscoveryItem = {
   viewerLiked: boolean;
   isTrending: boolean;
   listedAt: string | null;
+  // Phase 7: lime check + custom branding for stock cards. Persists
+  // across creator's VIP lapses (intentional).
+  isVerified: boolean;
+  customColorPrimary: string | null;
+  customColorAccent: string | null;
+  customGlyphId: string | null;
+  customImageUrl: string | null;
+  // Phase 7 follow-on: creator cosmetics + prestige tiers, prefixed
+  // so the flat row shape doesn't collide with stock-level
+  // `customColor*` (which describes the tile, not the creator).
+  creatorVipUsernameColor: string | null;
+  creatorVipUsernameGlow: boolean;
+  creatorVipBadgeIds: string[];
+  creatorProfileImageUrl: string | null;
+  creatorPrestigeBadges: PrestigeTier[];
+  creatorEquippedBadge: PrestigeTier | null;
+  creatorEffectiveBadge: PrestigeTier | null;
 };
 
 export type DiscoveryFeedResponse = {
@@ -598,6 +802,420 @@ export type ModLogRow = {
   targetId: string;
   reason: string | null;
   createdAt: string;
+};
+
+// ----- Phase 6: moderation types -----
+
+export type ReportTargetType = 'STOCK' | 'COMMENT' | 'USER';
+export type ReportReason =
+  | 'HATE_SPEECH'
+  | 'SEXUAL_CONTENT'
+  | 'TARGETED_HARASSMENT'
+  | 'REAL_PERSON_NONFAMOUS'
+  | 'SPAM'
+  | 'OTHER';
+export type ReportStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'DUPLICATE';
+
+/**
+ * Polymorphic target snapshot bundled with the queue list response —
+ * lets the admin queue render the actual stock/comment/user without
+ * an N+1 fetch per row. `kind: 'missing'` covers the (rare) case
+ * where the target row was hard-deleted between report and review.
+ */
+export type ReportTargetSnapshot =
+  | {
+      kind: 'stock';
+      ticker: string;
+      displayName: string;
+      forceDeletedAt: string | null;
+      /** Phase 6 follow-up: stock creator's user id + username, surfaced
+       *  so the resolve modal can issue a strike against them on STOCK
+       *  reports without an extra fetch. */
+      creatorId: string;
+      creatorUsername: string | null;
+    }
+  | {
+      kind: 'comment';
+      body: string;
+      deletedAt: string | null;
+      stockTicker: string;
+      userId: string;
+      username: string;
+    }
+  | { kind: 'user'; username: string; isBanned: boolean }
+  | { kind: 'missing' };
+
+export type ReportListItem = {
+  id: string;
+  reporterId: string;
+  reporter: { id: string; username: string } | null;
+  targetType: ReportTargetType;
+  targetId: string;
+  reason: ReportReason;
+  status: ReportStatus;
+  detail: string | null;
+  resolution: string | null;
+  reviewedById: string | null;
+  reviewedAt: string | null;
+  createdAt: string;
+  target: ReportTargetSnapshot;
+};
+
+export type AdminListReportsQuery = {
+  status?: ReportStatus;
+  targetType?: ReportTargetType;
+  reason?: ReportReason;
+  reporterId?: string;
+  cursor?: string;
+  limit?: number;
+};
+
+/**
+ * Row shape for `GET /api/me/reports` — the viewer's own filed
+ * moderation reports. Includes the queue state so Settings →
+ * Reports can show what's still pending vs. resolved.
+ */
+export type MyReportRow = {
+  id: string;
+  targetType: ReportTargetType;
+  targetId: string;
+  reason: ReportReason;
+  status: ReportStatus;
+  detail: string | null;
+  resolution: string | null;
+  createdAt: string;
+  reviewedAt: string | null;
+};
+
+/**
+ * Row shape for `GET /api/me/blocks` — users the viewer has
+ * blocked. `reason` is whatever the viewer typed when they hit
+ * Block; never surfaced to the blocked party.
+ */
+export type MyBlockRow = {
+  id: string;
+  blockedId: string;
+  username: string;
+  profileImageUrl: string | null;
+  createdAt: string;
+  reason: string | null;
+};
+
+/**
+ * Discriminated union for the optional follow-up action when an admin
+ * approves a report. The route applies the resolution AND the action
+ * in two sequential steps; both surface back to the caller for UI
+ * confirmation.
+ */
+export type AdminReportAction =
+  | { kind: 'none' }
+  | {
+      kind: 'force_delete_stock';
+      stockId: string;
+      reason: string;
+      settleHolders: boolean;
+      refundCreator: boolean;
+    }
+  | { kind: 'delete_comment'; stockId: string; commentId: string; reason: string }
+  | {
+      kind: 'issue_strike';
+      targetUserId: string;
+      reason: string;
+      evidence?: string | null;
+    }
+  | {
+      kind: 'issue_ban';
+      targetUserId: string;
+      reason: string;
+      /** Ban duration in days. `null` = permanent. */
+      days?: number | null;
+    };
+
+export type AdminResolveReportBody = {
+  status: 'APPROVED' | 'REJECTED' | 'DUPLICATE';
+  resolution?: string | null;
+  action?: AdminReportAction;
+};
+
+export type AdminStrikeRow = {
+  id: string;
+  level: number;
+  reason: string;
+  evidence: string | null;
+  appliedById: string;
+  expiresAt: string | null;
+  createdAt: string;
+};
+
+export type AdminUserStrikesResponse = {
+  user: {
+    id: string;
+    username: string;
+    isBanned: boolean;
+    activeBanUntil: string | null;
+    commentBannedUntil: string | null;
+    strikes: number;
+  };
+  strikes: AdminStrikeRow[];
+};
+
+export type AdminIssueStrikeResponse = {
+  strike: {
+    id: string;
+    level: number;
+    expiresAt: string | null;
+    createdAt: string;
+  };
+  activeCount: number;
+  user: {
+    id: string;
+    isBanned: boolean;
+    activeBanUntil: string | null;
+  };
+};
+
+export type AdminForceRenameResponse = {
+  stock: {
+    id: string;
+    ticker: string;
+    displayName: string;
+    forceRenamedAt: string | null;
+    originalTicker: string | null;
+    originalName: string | null;
+  };
+};
+
+export type AdminForceDeleteResponse = {
+  stockId: string;
+  holdersRefunded: number;
+  totalRefundedCents: string;
+  creatorRefundedCents: string;
+};
+
+export type AdminFeedEvent = {
+  id: string;
+  kind:
+    | 'report_pending'
+    | 'report_resolved'
+    | 'strike_issued'
+    | 'force_delete_stock'
+    | 'force_rename_stock'
+    | 'adjust_balance';
+  at: string;
+  summary: string;
+};
+
+export type AdminStatsPayload = {
+  generatedAt: string;
+  active5m: number;
+  pendingReports: number;
+  probationaryUsers: number;
+  activeBans: number;
+  stocksCreatedToday: number;
+  tradesToday: number;
+  signupsToday: number;
+  signupsThisWeek: number;
+  recentEvents: AdminFeedEvent[];
+};
+
+export type AdminStockListRow = {
+  id: string;
+  ticker: string;
+  displayName: string;
+  priceCents: string;
+  marketCapCents: string;
+  volume24hCents: string;
+  holderCount: number;
+  likeCount: number;
+  viewerCount: number;
+  status: string;
+  forceDeletedAt: string | null;
+  forceRenamedAt: string | null;
+  originalTicker: string | null;
+  createdAt: string;
+  creator: { id: string; username: string };
+};
+
+export type AdminStockDetailResponse = {
+  stock: {
+    id: string;
+    ticker: string;
+    displayName: string;
+    description: string | null;
+    creator: { id: string; username: string };
+    cashIn: string;
+    sharesOut: string;
+    priceCents: string;
+    priceCentiCents: string;
+    marketCapCents: string;
+    /** Centi-cents (sub-cent precision) — derived from cashIn high-water mark. */
+    athPriceCentiCents: string;
+    maxCashInCents: string;
+    volume24hCents: string;
+    holderCount: number;
+    likeCount: number;
+    viewerCount: number;
+    status: string;
+    listingProgressPct: number;
+    isTrending: boolean;
+    forceDeletedAt: string | null;
+    forceRenamedAt: string | null;
+    originalTicker: string | null;
+    originalName: string | null;
+    createdAt: string;
+    lastTradedAt: string;
+    listedAt: string | null;
+  };
+  topHolders: Array<{
+    userId: string;
+    username: string;
+    shares: string;
+    pctOfSupply: number;
+    marketValueCents: string;
+  }>;
+  recentTrades: Array<{
+    id: string;
+    type: 'BUY' | 'SELL';
+    shares: string;
+    totalCents: string;
+    feeCents: string;
+    createdAt: string;
+    user: { id: string; username: string };
+  }>;
+  buyCount: number;
+  sellCount: number;
+  /** 0..1 — buys / (buys + sells) over the stock's lifetime. */
+  buyRatio: number;
+  comments: Array<{
+    id: string;
+    body: string;
+    parentId: string | null;
+    deletedAt: string | null;
+    createdAt: string;
+    user: { id: string; username: string };
+  }>;
+  reportsAgainst: Array<{
+    id: string;
+    reason: ReportReason;
+    status: ReportStatus;
+    detail: string | null;
+    createdAt: string;
+    reporter: { id: string; username: string } | null;
+  }>;
+};
+
+export type AdminEconomyPayload = {
+  generatedAt: string;
+  /** SUM(User.cashBalance) excluding the system account, as a string
+   *  of cents. Use formatDollars(..., { compact: true }) for the
+   *  M/B/T-suffixed display. */
+  totalBalanceCents: string;
+  userCount: number;
+  stockCount: number;
+  tradesToday: number;
+  buyCount: number;
+  sellCount: number;
+  /** 0..1 — fraction of today's trades that were BUYs. 0 when no
+   *  trades today yet. */
+  buyRatio: number;
+  /** Total stocks ever created (including force-deleted) divided by
+   *  total non-system users. Reflects creation activity, not live
+   *  stock count. */
+  stocksCreatedPerUser: number;
+  topTransactionsToday: Array<{
+    id: string;
+    userId: string;
+    username: string;
+    amountCents: string;
+    reason: string;
+    createdAt: string;
+  }>;
+};
+
+export type AdminUserListRow = {
+  id: string;
+  username: string;
+  email: string | null;
+  cashBalanceCents: string;
+  isAdmin: boolean;
+  /** Phase 6 follow-up: read-only admin role. */
+  isWatcher: boolean;
+  isBanned: boolean;
+  isDeleted: boolean;
+  activeBanUntil: string | null;
+  strikes: number;
+  createdAt: string;
+  accountClaimedAt: string | null;
+};
+
+export type AdminRole = 'NONE' | 'WATCHER' | 'ADMIN';
+
+export type AdminUserDetailResponse = {
+  user: {
+    id: string;
+    username: string;
+    email: string | null;
+    cashBalanceCents: string;
+    isAdmin: boolean;
+    isBanned: boolean;
+    isDeleted: boolean;
+    systemAccount: boolean;
+    activeBanUntil: string | null;
+    commentBannedUntil: string | null;
+    strikes: number;
+    createdAt: string;
+    accountClaimedAt: string | null;
+    lastSessionAt: string | null;
+    referralCount: number;
+    streakDays: number;
+  };
+  balanceHistory: Array<{
+    id: string;
+    amountCents: string;
+    balanceAfterCents: string;
+    reason: string;
+    createdAt: string;
+  }>;
+  trades: Array<{
+    id: string;
+    type: 'BUY' | 'SELL';
+    shares: string;
+    totalCents: string;
+    feeCents: string;
+    createdAt: string;
+    stock: {
+      id: string;
+      /** Live ticker. For force-deleted stocks this is a sentinel
+       *  (`_DEL_<id>`) — display layer should fall back to
+       *  `originalTicker` whenever `forceDeletedAt` is set. */
+      ticker: string;
+      displayName: string;
+      originalTicker: string | null;
+      originalName: string | null;
+      forceDeletedAt: string | null;
+    };
+  }>;
+  comments: Array<{
+    id: string;
+    body: string;
+    parentId: string | null;
+    deletedAt: string | null;
+    createdAt: string;
+    stock: { id: string; ticker: string };
+  }>;
+  likes: Array<{
+    id: string;
+    createdAt: string;
+    stock: { id: string; ticker: string; displayName: string };
+  }>;
+  reportsAgainst: Array<{
+    id: string;
+    reason: ReportReason;
+    status: ReportStatus;
+    detail: string | null;
+    createdAt: string;
+    reporter: { id: string; username: string } | null;
+  }>;
 };
 
 // ----- Phase 5: Social layer (referrals, shares) -----
@@ -656,7 +1274,7 @@ export type WaitlistStatusResponse = {
   totalSignups: number;
 };
 
-export type ShareContext = 'stock' | 'profile' | 'trade_win' | 'leaderboard';
+export type ShareContext = 'stock' | 'profile' | 'trade_win' | 'leaderboard' | 'clan' | 'badge';
 export type ShareTarget =
   | 'native'
   | 'imessage'
@@ -664,10 +1282,89 @@ export type ShareTarget =
   | 'twitter'
   | 'tiktok'
   | 'snapchat'
+  | 'instagram'
   | 'whatsapp'
   | 'telegram'
   | 'reddit'
+  | 'mail'
   | 'copy';
+
+// VIP Clans.
+export type ClanVisibility = 'PUBLIC' | 'INVITE_ONLY';
+export type ClanRole = 'OWNER' | 'ADMIN' | 'MEMBER';
+
+export type ClanDTO = {
+  id: string;
+  slug: string;
+  name: string;
+  description: string | null;
+  imageUrl: string | null;
+  ownerId: string;
+  visibility: ClanVisibility;
+  memberCount: number;
+  createdAt: string;
+  updatedAt: string;
+  disbandedAt: string | null;
+};
+
+export type ClanListEntry = ClanDTO & { stocksCount: number };
+
+export type ClanMemberDTO = {
+  userId: string;
+  username: string;
+  role: ClanRole;
+  joinedAt: string;
+  profileImageUrl: string | null;
+  vipUsernameColor: string | null;
+};
+
+export type ClanMessageKind =
+  | 'USER'
+  | 'SYSTEM_JOIN'
+  | 'SYSTEM_LEAVE'
+  | 'SYSTEM_KICK'
+  | 'SYSTEM_DISBAND';
+
+export type ClanMessageDTO = {
+  id: string;
+  clanId: string;
+  kind: ClanMessageKind;
+  body: string;
+  createdAt: string;
+  author: {
+    id: string;
+    username: string;
+    profileImageUrl: string | null;
+  } | null;
+  /** When the author joined THIS clan. ISO string. Null when the
+   *  author is no longer a member. */
+  authorClanJoinedAt: string | null;
+  actor: { id: string; username: string } | null;
+  subject: { id: string; username: string } | null;
+};
+
+export type ClanInviteDTO = {
+  id: string;
+  clan: {
+    id: string;
+    slug: string;
+    name: string;
+    imageUrl: string | null;
+    memberCount: number;
+  };
+  inviter: { id: string; username: string };
+  createdAt: string;
+};
+
+export type ClanLeaderboardRow = {
+  rank: number;
+  clanId: string;
+  slug: string;
+  name: string;
+  imageUrl: string | null;
+  memberCount: number;
+  totalNetWorthCents: string;
+};
 
 export class ApiError extends Error {
   constructor(
@@ -696,6 +1393,13 @@ export class ApiClient {
       ...init,
       headers,
       credentials: this.opts.credentials ?? 'include',
+      // Next.js 14 server-component fetches default to `force-cache`,
+      // which silently froze the public profile (and any other
+      // SSR-rendered API call) at its first response — admin balance
+      // adjustments wouldn't show on /u/<username> until the next
+      // redeploy. Opt out by default; specific callers can override
+      // by passing `cache` in init.
+      cache: init.cache ?? 'no-store',
     });
     const text = await res.text();
     const body = text ? JSON.parse(text) : null;
@@ -734,6 +1438,10 @@ export class ApiClient {
     return this.request(`/api/public/users/${encodeURIComponent(username)}`);
   }
 
+  publicClan(slug: string): Promise<PublicClan> {
+    return this.request(`/api/public/clans/${encodeURIComponent(slug)}`);
+  }
+
   publicUserStocks(username: string): Promise<PublicUserStocksResponse> {
     return this.request(`/api/public/users/${encodeURIComponent(username)}/stocks`);
   }
@@ -744,6 +1452,17 @@ export class ApiClient {
 
   publicStock(ticker: string): Promise<PublicStock> {
     return this.request(`/api/public/stocks/${encodeURIComponent(ticker)}`);
+  }
+
+  /**
+   * Top-N trending stocks for unauthenticated callers (the landing
+   * page's featured rail). Same ranking as the signed-in
+   * `discoveryFeed({ filter: 'trending' })` but `viewerLiked` is
+   * always `false` (anonymous viewers can't have liked anything).
+   */
+  publicFeaturedStocks(limit = 10): Promise<{ items: DiscoveryItem[] }> {
+    const qs = new URLSearchParams({ limit: String(limit) }).toString();
+    return this.request(`/api/public/stocks/featured?${qs}`);
   }
 
   publicStockSparkline(ticker: string): Promise<PublicSparkline> {
@@ -829,10 +1548,35 @@ export class ApiClient {
     ticker: string;
     displayName: string;
     description?: string;
+    /** VIP-only: pass-through branding fields. Non-VIP requests are
+     *  rejected by the service if any of these are set. */
+    customColorPrimary?: string;
+    customColorAccent?: string;
+    customGlyphId?: string;
+    customDescription?: string;
+    /** Pre-uploaded blob URL from `uploadPendingStockImage`. */
+    customImageUrl?: string;
+    /** VIP Clans: scope this stock to a clan. Caller must be a member. */
+    clanId?: string;
+    /** Toggleable lime checkmark. Defaults true at the service when
+     *  the creator is VIP; pass false to launch with the tick off. */
+    isVerified?: boolean;
   }): Promise<CreateStockResponse> {
     return this.request('/api/stocks', {
       method: 'POST',
       body: JSON.stringify(body),
+    });
+  }
+
+  /**
+   * Upload a stock tile BEFORE the stock exists. Returns the Vercel
+   * Blob URL — pass it as `customImageUrl` to `createStock`. Used by
+   * the launch-a-stock form where the stockId isn't known yet.
+   */
+  uploadPendingStockImage(dataUrl: string): Promise<{ url: string }> {
+    return this.request('/api/uploads/pending-stock-image', {
+      method: 'POST',
+      body: JSON.stringify({ dataUrl }),
     });
   }
 
@@ -977,11 +1721,12 @@ export class ApiClient {
   }
 
   adminListComments(
-    opts: { cursor?: string; limit?: number } = {},
+    opts: { cursor?: string; limit?: number; q?: string } = {},
   ): Promise<{ rows: ModCommentRow[]; nextCursor: string | null }> {
     const params = new URLSearchParams();
     if (opts.cursor) params.set('cursor', opts.cursor);
     if (opts.limit !== undefined) params.set('limit', String(opts.limit));
+    if (opts.q) params.set('q', opts.q);
     const qs = params.toString();
     return this.request(`/api/admin/comments${qs ? `?${qs}` : ''}`);
   }
@@ -991,6 +1736,224 @@ export class ApiClient {
     if (opts.limit !== undefined) params.set('limit', String(opts.limit));
     const qs = params.toString();
     return this.request(`/api/admin/mod-log${qs ? `?${qs}` : ''}`);
+  }
+
+  // ----- Phase 7: VIP cosmetics + monetization -----
+
+  patchMyCosmetics(patch: {
+    vipUsernameColor?: string | null;
+    vipUsernameGlow?: boolean;
+    displayBadgeIds?: string[];
+  }): Promise<{ ok: true }> {
+    return this.request('/api/me/cosmetics', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  }
+
+  // ----- Dev-only: bypass Stripe webhooks for localhost VIP testing.
+  //   The server module returns 404 in production. -----
+
+  devGrantVip(plan: 'monthly' | 'yearly' = 'monthly'): Promise<{ ok: true; plan: string }> {
+    return this.request('/api/dev/grant-vip', {
+      method: 'POST',
+      body: JSON.stringify({ plan }),
+    });
+  }
+
+  devRevokeVip(): Promise<{ ok: true }> {
+    return this.request('/api/dev/revoke-vip', { method: 'POST' });
+  }
+
+  /**
+   * Upload a base64 data URL as the user's profile picture. Server
+   * pushes to Vercel Blob, persists the URL on User.profileImageUrl,
+   * and returns the public URL. VIP-gated server-side.
+   */
+  uploadProfileImage(dataUrl: string): Promise<{ url: string }> {
+    return this.request('/api/uploads/profile-image', {
+      method: 'POST',
+      body: JSON.stringify({ dataUrl }),
+    });
+  }
+
+  clearProfileImage(): Promise<{ ok: true }> {
+    return this.request('/api/uploads/profile-image', { method: 'DELETE' });
+  }
+
+  /**
+   * Upload a base64 data URL as a stock's tile. Caller must be the
+   * creator AND VIP. Returns the public URL; the server already
+   * persisted it on Stock.customImageUrl.
+   */
+  uploadStockImage(stockId: string, dataUrl: string): Promise<{ url: string }> {
+    return this.request('/api/uploads/stock-image', {
+      method: 'POST',
+      body: JSON.stringify({ stockId, dataUrl }),
+    });
+  }
+
+  clearStockImage(stockId: string): Promise<{ ok: true }> {
+    return this.request(`/api/uploads/stock-image/${encodeURIComponent(stockId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  patchStockBranding(
+    stockId: string,
+    patch: {
+      customColorPrimary?: string | null;
+      customColorAccent?: string | null;
+      customGlyphId?: string | null;
+      customDescription?: string | null;
+      isVerified?: boolean;
+    },
+  ): Promise<{ stock: StockDTO }> {
+    return this.request(`/api/stocks/${encodeURIComponent(stockId)}/branding`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  }
+
+  startVipCheckout(plan: 'monthly' | 'yearly'): Promise<{ url: string; sessionId: string }> {
+    return this.request('/api/checkout/vip', {
+      method: 'POST',
+      body: JSON.stringify({ plan }),
+    });
+  }
+
+  startCurrencyPackCheckout(tier: CurrencyPackTier): Promise<{ url: string; sessionId: string }> {
+    return this.request('/api/checkout/currency-pack', {
+      method: 'POST',
+      body: JSON.stringify({ tier }),
+    });
+  }
+
+  /**
+   * Native-SDK bootstrap. Mobile uses these to drive the
+   * `@stripe/stripe-react-native` PaymentSheet — Apple Pay / Google
+   * Pay come for free, no WebView hosting Stripe's hosted page.
+   */
+  startVipPaymentSheet(plan: 'monthly' | 'yearly'): Promise<{
+    customer: string;
+    ephemeralKey: string;
+    paymentIntent: string;
+    subscriptionId: string;
+  }> {
+    return this.request('/api/checkout/native/vip', {
+      method: 'POST',
+      body: JSON.stringify({ plan }),
+    });
+  }
+
+  startCurrencyPackPaymentSheet(tier: CurrencyPackTier): Promise<{
+    customer: string;
+    ephemeralKey: string;
+    paymentIntent: string;
+    paymentIntentId: string;
+    amountCents: number;
+  }> {
+    return this.request('/api/checkout/native/currency-pack', {
+      method: 'POST',
+      body: JSON.stringify({ tier }),
+    });
+  }
+
+  /**
+   * Self-heal post-PaymentSheet: tells the server the user just
+   * paid via the native flow. Server retrieves the Stripe object
+   * to verify status='succeeded', then writes the Purchase row +
+   * applies the cash grant idempotently — bridging the dev gap
+   * where Stripe webhooks don't reach localhost.
+   */
+  confirmNativeCheckout(
+    args:
+      | { kind: 'pack'; paymentIntentId: string; tier: CurrencyPackTier }
+      | { kind: 'vip'; subscriptionId: string },
+  ): Promise<{ ok: true } | { ok: true; plan: string }> {
+    return this.request('/api/checkout/native/confirm', {
+      method: 'POST',
+      body: JSON.stringify(args),
+    });
+  }
+
+  getMySubscription(): Promise<{ subscription: SubscriptionStatusResponse | null }> {
+    return this.request('/api/subscriptions/me');
+  }
+
+  cancelMySubscription(): Promise<{ ok: true }> {
+    return this.request('/api/subscriptions/cancel', { method: 'POST' });
+  }
+
+  resumeMySubscription(): Promise<{ ok: true }> {
+    return this.request('/api/subscriptions/resume', { method: 'POST' });
+  }
+
+  // ----- User-to-user blocks -----
+
+  /**
+   * Block another user. Mutual effect: once the row exists, neither
+   * side sees the other's profile, stocks, or comments, and the
+   * blocked party can't comment on the blocker's stocks. Idempotent —
+   * re-calling refreshes the row's `reason` and `createdAt`.
+   */
+  blockUser(body: { blockedId: string; reason?: string }): Promise<{ ok: true; id: string }> {
+    return this.request('/api/me/blocks', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  /** Lift a previously-set block. 404 if the row never existed. */
+  unblockUser(blockedId: string): Promise<{ ok: true }> {
+    return this.request(`/api/me/blocks/${encodeURIComponent(blockedId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  listMyBlocks(): Promise<{ blocks: MyBlockRow[] }> {
+    return this.request('/api/me/blocks');
+  }
+
+  // ----- Moderation reports filed by the viewer -----
+
+  listMyReports(): Promise<{ reports: MyReportRow[] }> {
+    return this.request('/api/me/reports');
+  }
+
+  getMyPurchases(
+    opts: { cursor?: string; limit?: number } = {},
+  ): Promise<{ items: PurchaseRow[]; nextCursor: string | null }> {
+    const params = new URLSearchParams();
+    if (opts.cursor) params.set('cursor', opts.cursor);
+    if (opts.limit !== undefined) params.set('limit', String(opts.limit));
+    const qs = params.toString();
+    return this.request(`/api/purchases/me${qs ? `?${qs}` : ''}`);
+  }
+
+  getCheckoutSessionResult(sessionId: string): Promise<CheckoutSessionResultResponse> {
+    return this.request(`/api/checkout/session/${encodeURIComponent(sessionId)}/result`);
+  }
+
+  // ----- Phase 7 follow-on: prestige badges -----
+
+  publicUserBadges(username: string): Promise<{ badges: UserBadgeRow[] }> {
+    return this.request(`/api/public/users/${encodeURIComponent(username)}/badges`);
+  }
+
+  publicMythicHolder(): Promise<MythicHolderResponse> {
+    return this.request('/api/public/badges/mythic');
+  }
+
+  getMyBadgeProgress(): Promise<TierProgressResponse> {
+    return this.request('/api/me/badge-progress');
+  }
+
+  setEquippedBadge(tier: PrestigeTier | null): Promise<{ equipped: PrestigeTier | null }> {
+    return this.request('/api/me/equipped-badge', {
+      method: 'PATCH',
+      body: JSON.stringify({ tier }),
+    });
   }
 
   // ----- Phase 4 -----
@@ -1034,6 +1997,190 @@ export class ApiClient {
     return this.request(`/api/leaderboards/stocks${qs ? `?${qs}` : ''}`);
   }
 
+  leaderboardClans(
+    opts: { sort?: 'members' | 'networth'; limit?: number; offset?: number } = {},
+  ): Promise<{ rows: ClanLeaderboardRow[] }> {
+    const params = new URLSearchParams();
+    if (opts.sort) params.set('sort', opts.sort);
+    if (opts.limit !== undefined) params.set('limit', String(opts.limit));
+    if (opts.offset !== undefined) params.set('offset', String(opts.offset));
+    const qs = params.toString();
+    return this.request(`/api/leaderboards/clans${qs ? `?${qs}` : ''}`);
+  }
+
+  // ----- VIP Clans -----
+
+  listClans(
+    opts: { search?: string; visibility?: ClanVisibility; limit?: number; offset?: number } = {},
+  ): Promise<{ clans: ClanListEntry[] }> {
+    const params = new URLSearchParams();
+    if (opts.search) params.set('search', opts.search);
+    if (opts.visibility) params.set('visibility', opts.visibility);
+    if (opts.limit !== undefined) params.set('limit', String(opts.limit));
+    if (opts.offset !== undefined) params.set('offset', String(opts.offset));
+    const qs = params.toString();
+    return this.request(`/api/clans${qs ? `?${qs}` : ''}`);
+  }
+
+  myClan(): Promise<{ clan: ClanDTO | null; role: ClanRole | null }> {
+    return this.request('/api/clans/me');
+  }
+
+  myClanInvites(): Promise<{ invites: ClanInviteDTO[] }> {
+    return this.request('/api/clans/me/invites');
+  }
+
+  clansEligibility(): Promise<{ isVip: boolean }> {
+    return this.request('/api/clans/eligibility');
+  }
+
+  getClan(slug: string): Promise<{
+    clan: ClanDTO;
+    viewer: { isMember: boolean; role: ClanRole | null; hasPendingInvite: boolean };
+  }> {
+    return this.request(`/api/clans/${encodeURIComponent(slug)}`);
+  }
+
+  getClanMembers(clanId: string): Promise<{ members: ClanMemberDTO[] }> {
+    return this.request(`/api/clans/${encodeURIComponent(clanId)}/members`);
+  }
+
+  getClanStocks(clanId: string): Promise<{ items: DiscoveryItem[] }> {
+    return this.request(`/api/clans/${encodeURIComponent(clanId)}/stocks`);
+  }
+
+  createClan(body: {
+    slug: string;
+    name: string;
+    description?: string;
+    imageUrl?: string | null;
+    visibility?: ClanVisibility;
+  }): Promise<{ clan: ClanDTO }> {
+    return this.request('/api/clans', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  updateClan(
+    clanId: string,
+    body: {
+      name?: string;
+      description?: string | null;
+      imageUrl?: string | null;
+      visibility?: ClanVisibility;
+    },
+  ): Promise<{ clan: ClanDTO }> {
+    return this.request(`/api/clans/${encodeURIComponent(clanId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  }
+
+  disbandClan(clanId: string): Promise<{
+    clanId: string;
+    liquidatedCents: string;
+    membersAffected: number;
+  }> {
+    return this.request(`/api/clans/${encodeURIComponent(clanId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  joinClan(clanId: string): Promise<{ ok: true; role: ClanRole }> {
+    return this.request(`/api/clans/${encodeURIComponent(clanId)}/join`, {
+      method: 'POST',
+      body: '{}',
+    });
+  }
+
+  leaveClan(): Promise<{ ok: true; clanId: string; liquidatedCents: string }> {
+    return this.request('/api/clans/me/leave', { method: 'POST', body: '{}' });
+  }
+
+  transferClanOwnership(clanId: string, toUserId: string): Promise<{ clan: ClanDTO }> {
+    return this.request(`/api/clans/${encodeURIComponent(clanId)}/transfer`, {
+      method: 'POST',
+      body: JSON.stringify({ toUserId }),
+    });
+  }
+
+  setClanMemberRole(
+    clanId: string,
+    body: { targetUserId: string; role: 'ADMIN' | 'MEMBER' },
+  ): Promise<{ ok: true; member: { userId: string; role: ClanRole } }> {
+    return this.request(`/api/clans/${encodeURIComponent(clanId)}/role`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  kickClanMember(
+    clanId: string,
+    targetUserId: string,
+  ): Promise<{
+    ok: true;
+    liquidatedCents: string;
+  }> {
+    return this.request(`/api/clans/${encodeURIComponent(clanId)}/kick`, {
+      method: 'POST',
+      body: JSON.stringify({ targetUserId }),
+    });
+  }
+
+  inviteToClan(
+    clanId: string,
+    inviteeUserId: string,
+  ): Promise<{
+    invite: { id: string; clanId: string; inviteeId: string; status: string; createdAt: string };
+  }> {
+    return this.request(`/api/clans/${encodeURIComponent(clanId)}/invites`, {
+      method: 'POST',
+      body: JSON.stringify({ inviteeUserId }),
+    });
+  }
+
+  respondToClanInvite(
+    inviteId: string,
+    accept: boolean,
+  ): Promise<{ ok: true; joined: boolean; clanId: string }> {
+    return this.request(`/api/clan-invites/${encodeURIComponent(inviteId)}/respond`, {
+      method: 'POST',
+      body: JSON.stringify({ accept }),
+    });
+  }
+
+  revokeClanInvite(inviteId: string): Promise<{ ok: true }> {
+    return this.request(`/api/clan-invites/${encodeURIComponent(inviteId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  listClanMessages(
+    clanId: string,
+    opts: { limit?: number; before?: string } = {},
+  ): Promise<{ messages: ClanMessageDTO[]; nextCursor: string | null }> {
+    const params = new URLSearchParams();
+    if (opts.limit !== undefined) params.set('limit', String(opts.limit));
+    if (opts.before) params.set('before', opts.before);
+    const qs = params.toString();
+    return this.request(`/api/clans/${encodeURIComponent(clanId)}/messages${qs ? `?${qs}` : ''}`);
+  }
+
+  postClanMessage(clanId: string, body: string): Promise<{ message: ClanMessageDTO }> {
+    return this.request(`/api/clans/${encodeURIComponent(clanId)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ body }),
+    });
+  }
+
+  uploadPendingClanImage(dataUrl: string): Promise<{ url: string }> {
+    return this.request('/api/uploads/pending-clan-image', {
+      method: 'POST',
+      body: JSON.stringify({ dataUrl }),
+    });
+  }
+
   // ----- Phase 5 -----
 
   myReferrals(): Promise<ReferralsResponse> {
@@ -1049,6 +2196,46 @@ export class ApiClient {
       method: 'POST',
       body: JSON.stringify(body),
     });
+  }
+
+  /**
+   * Request a 9:16 share video for a moment (trade win, stock
+   * launch, leaderboard rank-up, etc.). The pipeline renders the
+   * clip server-side and returns a URL the client can pre-load
+   * into the iOS share sheet so users can drop straight into
+   * TikTok / Instagram / Snapchat with zero editing.
+   *
+   * Returns `{ kind: 'ready', url }` when the clip is rendered,
+   * `{ kind: 'pending', pollAfterSeconds }` while it's rendering,
+   * and `{ kind: 'unavailable', reason }` when the pipeline isn't
+   * deployed yet (callers should fall back to text-only share).
+   */
+  getShareVideo(opts: {
+    context: ShareContext;
+    contextId: string;
+    /**
+     * Asset aspect. `portrait` returns the 1080×1920 variant designed
+     * for TikTok posts / IG Stories / Snap Stories — the file shows
+     * up full-screen inside those platforms' vertical UIs instead of
+     * letterboxed. Default `landscape` returns the 1200×630 OG card.
+     */
+    format?: 'landscape' | 'portrait';
+  }): Promise<
+    | {
+        kind: 'ready';
+        url: string;
+        previewImageUrl?: string;
+        pageUrl?: string | null;
+      }
+    | { kind: 'pending'; pollAfterSeconds: number; previewImageUrl?: string }
+    | { kind: 'unavailable'; reason: string }
+  > {
+    const params = new URLSearchParams({
+      context: opts.context,
+      contextId: opts.contextId,
+    });
+    if (opts.format) params.set('format', opts.format);
+    return this.request(`/api/shares/video?${params.toString()}`);
   }
 
   // ----- Pre-launch waitlist -----
@@ -1085,7 +2272,252 @@ export class ApiClient {
     const qs = params.toString();
     return this.request(`/api/discovery/feed${qs ? `?${qs}` : ''}`);
   }
+
+  // ----- Phase 6: moderation -----
+
+  createReport(body: {
+    targetType: ReportTargetType;
+    targetId: string;
+    reason: ReportReason;
+    detail?: string | null;
+  }): Promise<{ reportId: string }> {
+    return this.request('/api/reports', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  adminListReports(opts: AdminListReportsQuery = {}): Promise<{
+    reports: ReportListItem[];
+    nextCursor: string | null;
+  }> {
+    const params = new URLSearchParams();
+    if (opts.status) params.set('status', opts.status);
+    if (opts.targetType) params.set('targetType', opts.targetType);
+    if (opts.reason) params.set('reason', opts.reason);
+    if (opts.reporterId) params.set('reporterId', opts.reporterId);
+    if (opts.cursor) params.set('cursor', opts.cursor);
+    if (opts.limit !== undefined) params.set('limit', String(opts.limit));
+    const qs = params.toString();
+    return this.request(`/api/admin/reports${qs ? `?${qs}` : ''}`);
+  }
+
+  adminResolveReport(
+    reportId: string,
+    body: AdminResolveReportBody,
+  ): Promise<{
+    report: { id: string; status: ReportStatus; reviewedAt: string | null };
+    actionResult: unknown;
+  }> {
+    return this.request(`/api/admin/reports/${encodeURIComponent(reportId)}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  adminIssueStrike(
+    userId: string,
+    body: { reason: string; evidence?: string | null },
+  ): Promise<AdminIssueStrikeResponse> {
+    return this.request(`/api/admin/users/${encodeURIComponent(userId)}/strikes`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  /**
+   * Direct ban — bypasses the three-strike escalator. `days: null`
+   * (or omitted) is a permanent ban; otherwise the user is banned
+   * for the specified duration in days. Admin-only.
+   */
+  adminBanUser(
+    userId: string,
+    body: { reason: string; days?: number | null },
+  ): Promise<{
+    user: {
+      id: string;
+      username: string;
+      isBanned: boolean;
+      activeBanUntil: string | null;
+    };
+  }> {
+    return this.request(`/api/admin/users/${encodeURIComponent(userId)}/ban`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  /**
+   * Lift a global ban — symmetric to `adminBanUser`. Strikes are
+   * preserved (lifetime audit), only the write-gate flips off.
+   * Comment bans have their own controls and aren't touched here.
+   */
+  adminUnbanUser(userId: string): Promise<{
+    user: {
+      id: string;
+      username: string;
+      isBanned: boolean;
+      activeBanUntil: string | null;
+    };
+  }> {
+    return this.request(`/api/admin/users/${encodeURIComponent(userId)}/unban`, {
+      method: 'POST',
+    });
+  }
+
+  adminAdjustBalance(
+    userId: string,
+    body: { amountCents: string; reason: string },
+  ): Promise<{ balanceCents: string }> {
+    return this.request(`/api/admin/users/${encodeURIComponent(userId)}/adjust-balance`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  adminGetUserStrikes(userId: string): Promise<AdminUserStrikesResponse> {
+    return this.request(`/api/admin/users/${encodeURIComponent(userId)}/strikes`);
+  }
+
+  adminForceRenameStock(
+    stockId: string,
+    body: { newTicker: string; newName: string; reason: string },
+  ): Promise<AdminForceRenameResponse> {
+    return this.request(`/api/admin/stocks/${encodeURIComponent(stockId)}/force-rename`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  adminForceDeleteStock(
+    stockId: string,
+    body: { reason: string; settleHolders: boolean; refundCreator: boolean },
+  ): Promise<AdminForceDeleteResponse> {
+    return this.request(`/api/admin/stocks/${encodeURIComponent(stockId)}/force-delete`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  adminGetStats(): Promise<AdminStatsPayload> {
+    return this.request('/api/admin/stats');
+  }
+
+  adminGetEconomy(): Promise<AdminEconomyPayload> {
+    return this.request('/api/admin/economy');
+  }
+
+  adminListStocks(
+    opts: { cursor?: string; limit?: number; q?: string; includeRemoved?: boolean } = {},
+  ): Promise<{ stocks: AdminStockListRow[]; nextCursor: string | null }> {
+    const params = new URLSearchParams();
+    if (opts.cursor) params.set('cursor', opts.cursor);
+    if (opts.limit !== undefined) params.set('limit', String(opts.limit));
+    if (opts.q) params.set('q', opts.q);
+    if (opts.includeRemoved) params.set('includeRemoved', 'true');
+    const qs = params.toString();
+    return this.request(`/api/admin/stocks${qs ? `?${qs}` : ''}`);
+  }
+
+  adminGetStockDetail(stockId: string): Promise<AdminStockDetailResponse> {
+    return this.request(`/api/admin/stocks/${encodeURIComponent(stockId)}/detail`);
+  }
+
+  adminListUsers(
+    opts: { cursor?: string; limit?: number; q?: string } = {},
+  ): Promise<{ users: AdminUserListRow[]; nextCursor: string | null }> {
+    const params = new URLSearchParams();
+    if (opts.cursor) params.set('cursor', opts.cursor);
+    if (opts.limit !== undefined) params.set('limit', String(opts.limit));
+    if (opts.q) params.set('q', opts.q);
+    const qs = params.toString();
+    return this.request(`/api/admin/users${qs ? `?${qs}` : ''}`);
+  }
+
+  adminGetUserDetail(userId: string): Promise<AdminUserDetailResponse> {
+    return this.request(`/api/admin/users/${encodeURIComponent(userId)}/detail`);
+  }
+
+  adminSetUserRole(
+    userId: string,
+    body: { role: AdminRole },
+  ): Promise<{
+    user: { id: string; username: string; isAdmin: boolean; isWatcher: boolean };
+  }> {
+    return this.request(`/api/admin/users/${encodeURIComponent(userId)}/role`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  adminListModLogV2(
+    opts: { cursor?: string; limit?: number; action?: string; adminId?: string } = {},
+  ): Promise<{ rows: ModLogRow[]; nextCursor: string | null }> {
+    const params = new URLSearchParams();
+    if (opts.cursor) params.set('cursor', opts.cursor);
+    if (opts.limit !== undefined) params.set('limit', String(opts.limit));
+    if (opts.action) params.set('action', opts.action);
+    if (opts.adminId) params.set('adminId', opts.adminId);
+    const qs = params.toString();
+    return this.request(`/api/admin/modlog${qs ? `?${qs}` : ''}`);
+  }
 }
+
+// Phase 7 type exports — kept outside the class for tree-shaking.
+export type CurrencyPackTier =
+  | 'PACK_099'
+  | 'PACK_199'
+  | 'PACK_499'
+  | 'PACK_999'
+  | 'PACK_1999'
+  | 'PACK_4999'
+  | 'PACK_9999';
+
+export type SubscriptionStatusResponse = {
+  status: 'ACTIVE' | 'PAST_DUE' | 'CANCELED' | 'INCOMPLETE' | 'INCOMPLETE_EXPIRED' | 'UNPAID';
+  plan: 'VIP_MONTHLY' | 'VIP_YEARLY';
+  currentPeriodEnd: string;
+  cancelAtPeriodEnd: boolean;
+  canceledAt: string | null;
+  trialEnd: string | null;
+};
+
+export type PurchaseRow = {
+  id: string;
+  amountCents: number;
+  currency: string;
+  status: 'PENDING' | 'COMPLETED' | 'FAILED' | 'REFUNDED' | 'PARTIAL_REFUND';
+  packTier: CurrencyPackTier | null;
+  cashGrantedCents: string | null;
+  cosmeticGranted: string | null;
+  refundedAt: string | null;
+  refundedAmountCents: number | null;
+  createdAt: string;
+};
+
+export type CheckoutSessionResultResponse =
+  | { kind: 'pending' }
+  | { kind: 'unknown' }
+  | {
+      kind: 'pack';
+      pack: {
+        tier: CurrencyPackTier;
+        label: string;
+        // BigInt cents serialized as string — the client renders it via
+        // formatDollars(BigInt(...)).
+        cashGrantedCents: string;
+        bonusPct: number;
+        cosmeticGranted: string | null;
+        amountCents: number;
+      };
+    }
+  | {
+      kind: 'vip';
+      vip: {
+        plan: 'VIP_MONTHLY' | 'VIP_YEARLY';
+        currentPeriodEnd: string;
+      };
+    };
 
 /**
  * Format a BigInt cents value as a US dollar amount: `$10,000.00`,
@@ -1094,25 +2526,51 @@ export class ApiClient {
  * `compact: true` switches to short form for large values: `$1.2M`, `$4.5K`,
  * `$2.3B`. Suitable for tickers, leaderboard rows, and other tight surfaces.
  */
-export function formatDollars(cents: string | bigint, opts: { compact?: boolean } = {}): string {
+export function formatDollars(
+  cents: string | bigint,
+  opts: { compact?: boolean; compactThreshold?: number } = {},
+): string {
   const big = typeof cents === 'bigint' ? cents : BigInt(cents);
   const negative = big < 0n;
   const abs = negative ? -big : big;
   const sign = negative ? '-' : '';
 
   if (opts.compact) {
-    // Drop cents entirely in compact mode. Threshold: only abbreviate at $10k+.
+    // Compact mode drops cents and switches to K/M/B suffixes once
+    // the value crosses `compactThreshold` (default $10k for general
+    // copy; tile UIs that have to fit a value in a fixed-width card
+    // pass `1_000` to start abbreviating earlier).
+    //
+    // Precision is dialed up to TWO decimals inside the M/B bands so
+    // $1,010,000 renders as `$1.01M`, not `$1.0M` — the latter cost
+    // users $10,000 of perceived precision when a balance straddled
+    // the M boundary (e.g. starting $10k + $1M pack). `toFixed(2)` +
+    // trailing-zero stripping (so $1.00M stays `$1M`, $1.50M stays
+    // `$1.5M`) keeps clean values short while preserving accuracy.
+    const threshold = opts.compactThreshold ?? 10_000;
     const wholeNum = Number(abs / 100n);
-    if (wholeNum >= 1_000_000_000) return `${sign}$${(wholeNum / 1_000_000_000).toFixed(1)}B`;
-    if (wholeNum >= 1_000_000) return `${sign}$${(wholeNum / 1_000_000).toFixed(1)}M`;
-    if (wholeNum >= 10_000) return `${sign}$${(wholeNum / 1_000).toFixed(1)}K`;
-    // Below $10k, fall through to the full form so we keep precision.
+    if (wholeNum >= 1_000_000_000)
+      return `${sign}$${trimZeros((wholeNum / 1_000_000_000).toFixed(2))}B`;
+    if (wholeNum >= 1_000_000) return `${sign}$${trimZeros((wholeNum / 1_000_000).toFixed(2))}M`;
+    if (wholeNum >= threshold) return `${sign}$${(wholeNum / 1_000).toFixed(1)}K`;
+    // Below threshold, fall through to the full form so we keep precision.
   }
 
   const whole = abs / 100n;
   const fract = abs % 100n;
   const wholeStr = whole.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   return `${sign}$${wholeStr}.${fract.toString().padStart(2, '0')}`;
+}
+
+/**
+ * Drop trailing zeros from a fixed-decimal numeric string. Keeps
+ * `1.01` intact but turns `1.00` → `1` and `1.50` → `1.5`, so the
+ * compact formatter's two-decimal precision doesn't print noisy
+ * trailing zeros on round values.
+ */
+function trimZeros(s: string): string {
+  if (!s.includes('.')) return s;
+  return s.replace(/\.?0+$/, '');
 }
 
 /**

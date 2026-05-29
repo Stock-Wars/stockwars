@@ -73,6 +73,9 @@ export const MeUserSchema = z.object({
   email: z.string().email().nullable(),
   cashBalance: BigIntCents,
   isAdmin: z.boolean(),
+  // Phase 6 follow-up: read-only admin role. Surfaced so the web app
+  // can hide write affordances for watchers (server already 403s).
+  isWatcher: z.boolean(),
   hasPurchasedStarterPack: z.boolean(),
   referralCode: z.string(),
   referralCount: z.number().int(),
@@ -81,6 +84,42 @@ export const MeUserSchema = z.object({
   createdAt: z.date(),
   accountClaimedAt: z.date().nullable(),
   cosmeticUnlockedAt: z.date().nullable(),
+  // Phase 6 follow-up: ban state surfaced so the web app can render
+  // the BanOverlay. The auth middleware lets /api/me through even for
+  // banned users so the client has a way to learn what's going on.
+  isBanned: z.boolean(),
+  banReason: z.string().nullable(),
+  activeBanUntil: z.date().nullable(),
+  // Phase 6.6: comment-only ban window. Same overlay-gate semantics
+  // as activeBanUntil — when set in the future, the user is locked
+  // out of every page until it expires (was previously a silent
+  // throw on /api/comments only).
+  commentBannedUntil: z.date().nullable(),
+  // Phase 7: VIP entitlement + cosmetics. `isVip` is server-derived
+  // from the active Subscription row at request time, so the client
+  // never needs to sync the underlying sub state to know whether to
+  // unlock the customization UI. The other fields are persisted user
+  // state (validated against the curated palette server-side).
+  isVip: z.boolean(),
+  vipUsernameColor: z.string().nullable(),
+  vipUsernameGlow: z.boolean(),
+  vipBadgeIds: z.array(z.string()),
+  // VIP-uploaded avatar image URL (Vercel Blob). When set, the
+  // avatar circle renders this image instead of the lime-tinted
+  // initial. Survives a cancellation — same persistence rationale
+  // as the rest of the cosmetic fields.
+  profileImageUrl: z.string().nullable(),
+  // Phase 7 follow-on: live prestige tiers (Mythic only when not
+  // revoked). The user's full collection — drives the showcase on
+  // /profile.
+  prestigeBadges: z.array(z.enum(['BRONZE', 'SILVER', 'GOLD', 'PLATINUM', 'MYTHIC'])),
+  // The tier the user explicitly equipped (nullable). When null,
+  // the client falls back to highest live tier via `effectiveBadge`.
+  equippedBadge: z.enum(['BRONZE', 'SILVER', 'GOLD', 'PLATINUM', 'MYTHIC']).nullable(),
+  // Server-derived: equipped if owned, else highest live tier. The
+  // single tier the client renders next to the username on every
+  // cross-user surface.
+  effectiveBadge: z.enum(['BRONZE', 'SILVER', 'GOLD', 'PLATINUM', 'MYTHIC']).nullable(),
 });
 export type MeUser = z.infer<typeof MeUserSchema>;
 

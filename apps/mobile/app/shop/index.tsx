@@ -10,13 +10,14 @@ import { ChevronLeft, Crown, Sparkles } from 'lucide-react-native';
 import { useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { OrbitLoaderMini } from '../../src/components/OrbitLoader';
+import { StockWarsDots } from '../../src/components/StockWarsDots';
 import { VipPromptModal, VipPromptOpenerButton } from '../../src/components/VipPromptModal';
 import { useApi } from '../../src/lib/api';
 import { withAlpha } from '../../src/lib/colors';
+import { haptics } from '../../src/lib/haptics';
 import { useSession } from '../../src/lib/session';
 import { colors, radius, spacing } from '../../src/lib/theme';
-import { useInAppCheckout } from '../../src/lib/use-in-app-checkout';
+import { useNativeCheckout } from '../../src/lib/use-native-checkout';
 import { useSafeBack } from '../../src/lib/use-safe-back';
 
 /**
@@ -40,65 +41,71 @@ export default function ShopScreen() {
     null,
   );
   const [vipPromptOpen, setVipPromptOpen] = useState(false);
-  // WebView-based in-app checkout. Hosts Stripe directly inside
-  // the app rather than handing off to Safari, and intercepts the
-  // success URL so the user never sees the stockwars.app landing.
-  const checkout = useInAppCheckout(api);
+  // Native Stripe PaymentSheet — Apple Pay / Google Pay / card entry,
+  // hosted by the OS, no WebView. Returns a discriminated outcome
+  // we can translate into a single Alert.
+  const checkout = useNativeCheckout(api);
 
   async function purchasePack(tier: CurrencyPackTier) {
     if (busyTier) return;
     setBusyTier(tier);
     const baselineCents =
       session.state.kind === 'ready' ? BigInt(session.state.user.cashBalance) : 0n;
-    try {
-      const { url } = await api.startCurrencyPackCheckout(tier);
-      const result = await checkout.start({
-        mode: 'pack',
-        url,
-        baselineBalanceCents: baselineCents,
-      });
-      await session.reload();
-      if (result === 'pack-credited') {
-        Alert.alert('Cash added!', 'Your balance is updated. Trade away.');
-      } else if (result === 'timed-out') {
-        Alert.alert(
-          'Still processing',
-          "We didn't see the credit land yet. Pull to refresh in a minute — Stripe sometimes takes a beat.",
-        );
-      }
-    } catch (err) {
-      console.error('[stockwars] currency pack checkout failed', err);
-      Alert.alert(
-        'Could not start checkout',
-        'Try again in a moment. If the problem persists, support@stockwars.app.',
-      );
-    } finally {
-      setBusyTier(null);
+    const result = await checkout.start({
+      kind: 'pack',
+      tier,
+      baselineBalanceCents: baselineCents,
+    });
+    // Optimistic: the moment Stripe says "paid" we apply the
+    // currency-pack reward locally so the user sees their new
+    // balance instantly. The webhook still commits the canonical
+    // row in the background; the next `reload()` overwrites this
+    // optimistic patch with the authoritative server state.
+    if (result.kind === 'completed' && session.state.kind === 'ready') {
+      const reward = CURRENCY_PACK_REWARDS[tier];
+      const optimisticCash = baselineCents + BigInt(reward.cashCents);
+      session.patchOptimistic({ cashBalance: optimisticCash.toString() });
     }
+    void session.reload();
+    setBusyTier(null);
+    handleOutcome(result, 'pack');
   }
 
   async function purchaseVip(plan: 'monthly' | 'yearly') {
     const key = plan === 'monthly' ? 'VIP_MONTHLY' : 'VIP_YEARLY';
     if (busyTier) return;
     setBusyTier(key);
-    try {
-      const { url } = await api.startVipCheckout(plan);
-      const result = await checkout.start({ mode: 'vip', url });
-      await session.reload();
-      if (result === 'vip-active') {
-        Alert.alert('VIP active!', 'Clans, custom stocks, 1% fees — all unlocked.');
-      } else if (result === 'timed-out') {
-        Alert.alert(
-          'Still processing',
-          'Stripe is taking a beat to confirm. Your VIP will activate as soon as the webhook lands.',
-        );
-      }
-    } catch (err) {
-      console.error('[stockwars] vip checkout failed', err);
-      Alert.alert('Could not start checkout', 'Try again in a moment.');
-    } finally {
-      setBusyTier(null);
+    const result = await checkout.start({ kind: 'vip', plan });
+    if (result.kind === 'completed') {
+      session.patchOptimistic({ isVip: true });
     }
+    void session.reload();
+    setBusyTier(null);
+    handleOutcome(result, 'vip');
+  }
+
+  function handleOutcome(
+    result: Awaited<ReturnType<typeof checkout.start>>,
+    product: 'pack' | 'vip',
+  ) {
+    if (result.kind === 'completed') {
+      haptics.success();
+      Alert.alert(
+        product === 'vip' ? 'VIP active!' : 'Cash added!',
+        product === 'vip'
+          ? 'Clans, custom stocks, 1% fees — all unlocked.'
+          : 'Your balance is updated. Trade away.',
+      );
+    } else if (result.kind === 'already-vip') {
+      Alert.alert(
+        "You're already VIP",
+        'Your subscription is still active. Manage it from Settings → Billing.',
+      );
+    } else if (result.kind === 'failed') {
+      haptics.error();
+      Alert.alert('Payment failed', result.message);
+    }
+    // 'canceled' → no toast; the user closed the sheet intentionally.
   }
 
   return (
@@ -157,7 +164,7 @@ export default function ShopScreen() {
               ]}
             >
               {busyTier === 'VIP_MONTHLY' ? (
-                <OrbitLoaderMini />
+                <StockWarsDots size="md" />
               ) : (
                 <>
                   <Text style={styles.vipBtnTitle}>Monthly</Text>
@@ -176,7 +183,7 @@ export default function ShopScreen() {
               ]}
             >
               {busyTier === 'VIP_YEARLY' ? (
-                <OrbitLoaderMini />
+                <StockWarsDots size="md" />
               ) : (
                 <>
                   <Text style={[styles.vipBtnTitle, { color: colors.textPrimary }]}>Annual</Text>
@@ -256,7 +263,7 @@ function PackCard({
       </View>
       <View style={styles.packRight}>
         {busy ? (
-          <OrbitLoaderMini />
+          <StockWarsDots size="md" />
         ) : (
           <>
             {hasAnchor ? <Text style={styles.packAnchor}>${anchorUsd}</Text> : null}

@@ -40,6 +40,14 @@ export type SessionState =
 type SessionContextValue = {
   state: SessionState;
   reload: () => Promise<void>;
+  /**
+   * Optimistically patch the `me` user without waiting for /me.
+   * Used after a Stripe payment lands so the UI reflects the new
+   * balance / VIP status immediately, while the webhook commits
+   * the canonical row in the background. A subsequent `reload()`
+   * overwrites this patch with whatever the server says.
+   */
+  patchOptimistic: (patch: Partial<MeResponse['user']>) => void;
 };
 
 const SessionContext = createContext<SessionContextValue | null>(null);
@@ -94,7 +102,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     void load();
   }, [isLoaded, isSignedIn, userId, load]);
 
-  const value = useMemo<SessionContextValue>(() => ({ state, reload: load }), [state, load]);
+  const patchOptimistic = useCallback((patch: Partial<MeResponse['user']>) => {
+    setState((prev) =>
+      prev.kind === 'ready' ? { ...prev, user: { ...prev.user, ...patch } } : prev,
+    );
+  }, []);
+
+  const value = useMemo<SessionContextValue>(
+    () => ({ state, reload: load, patchOptimistic }),
+    [state, load, patchOptimistic],
+  );
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }
 

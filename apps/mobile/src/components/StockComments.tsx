@@ -7,34 +7,20 @@ import {
   type ReactionCounts,
   type ReactionType,
 } from '@stockwars/api-client';
-import { CornerDownRight, MessageCircleReply, Smile, X } from 'lucide-react-native';
+import { useRouter } from 'expo-router';
+import { CornerDownRight, MessageCircleReply, Plus, X } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useApi } from '../lib/api';
 import { withAlpha } from '../lib/colors';
 import { useStockComments } from '../lib/socket';
 import { colors, radius, spacing } from '../lib/theme';
-import { OrbitLoaderMini } from './OrbitLoader';
+import { REACTION_ICON, REACTION_LABEL, REACTION_ORDER } from './ReactionIcons';
+import { StockWarsDots } from './StockWarsDots';
+import { StyledUsername } from './StyledUsername';
 
 type Props = {
   stockId: string;
-};
-
-const REACTION_ORDER: ReactionType[] = ['SEND', 'REKT', 'HOLD', 'PUMP', 'DUMP', 'BAG'];
-
-/**
- * Emoji + label for each reaction kind. Matches apps/web's
- * `<ReactionBar />` vocabulary so a comment that gets a 🚀 SEND on
- * the web shows the same emoji on mobile. Order matches the web's
- * picker as well so muscle memory carries over.
- */
-const REACTION_GLYPH: Record<ReactionType, { emoji: string; label: string }> = {
-  SEND: { emoji: '🚀', label: 'Send' },
-  REKT: { emoji: '💀', label: 'Rekt' },
-  HOLD: { emoji: '💎', label: 'Hold' },
-  PUMP: { emoji: '📈', label: 'Pump' },
-  DUMP: { emoji: '📉', label: 'Dump' },
-  BAG: { emoji: '👜', label: 'Bag' },
 };
 
 type ReplyMap = Record<string, CommentDTO[]>;
@@ -260,54 +246,42 @@ export function StockComments({ stockId }: Props) {
         <Text style={styles.count}>{comments.length}</Text>
       </View>
 
-      {replyingTo ? (
-        <View style={styles.replyPrompt}>
-          <CornerDownRight color={colors.primary} size={14} strokeWidth={2.25} />
-          <Text style={styles.replyPromptText} numberOfLines={1}>
-            Replying to @{replyingTo.user.username}
-          </Text>
+      {/* Top composer — only when NOT replying. When the user taps
+          Reply on a specific comment, the input swings underneath
+          that comment instead so the destination is unambiguous. */}
+      {!replyingTo ? (
+        <View style={styles.composer}>
+          <TextInput
+            value={body}
+            onChangeText={setBody}
+            placeholder={composerPlaceholder}
+            placeholderTextColor={colors.textSecondary}
+            style={styles.composerInput}
+            multiline
+            maxLength={500}
+          />
           <Pressable
-            onPress={() => setReplyingTo(null)}
-            hitSlop={8}
-            style={styles.replyPromptClose}
-            accessibilityLabel="Cancel reply"
+            onPress={handlePost}
+            disabled={!body.trim() || posting}
+            style={({ pressed }) => [
+              styles.postBtn,
+              !body.trim() || posting ? styles.postBtnDisabled : null,
+              pressed ? styles.postBtnPressed : null,
+            ]}
           >
-            <X color={colors.textSecondary} size={14} strokeWidth={2.25} />
+            {posting ? (
+              <StockWarsDots size="md" tone="onLime" />
+            ) : (
+              <Text style={styles.postBtnText}>Post</Text>
+            )}
           </Pressable>
         </View>
       ) : null}
-
-      <View style={styles.composer}>
-        <TextInput
-          value={body}
-          onChangeText={setBody}
-          placeholder={composerPlaceholder}
-          placeholderTextColor={colors.textSecondary}
-          style={styles.composerInput}
-          multiline
-          maxLength={500}
-        />
-        <Pressable
-          onPress={handlePost}
-          disabled={!body.trim() || posting}
-          style={({ pressed }) => [
-            styles.postBtn,
-            !body.trim() || posting ? styles.postBtnDisabled : null,
-            pressed ? styles.postBtnPressed : null,
-          ]}
-        >
-          {posting ? (
-            <OrbitLoaderMini />
-          ) : (
-            <Text style={styles.postBtnText}>{replyingTo ? 'Reply' : 'Post'}</Text>
-          )}
-        </Pressable>
-      </View>
-      {error ? <Text style={styles.error}>{error}</Text> : null}
+      {error && !replyingTo ? <Text style={styles.error}>{error}</Text> : null}
 
       {loading ? (
         <View style={{ marginTop: spacing.lg, alignItems: 'center' }}>
-          <OrbitLoaderMini />
+          <StockWarsDots size="md" />
         </View>
       ) : comments.length === 0 ? (
         <Text style={styles.empty}>Be the first to comment.</Text>
@@ -325,7 +299,18 @@ export function StockComments({ stockId }: Props) {
               replies={replies[c.id]}
               repliesLoading={Boolean(repliesLoading[c.id])}
               expanded={Boolean(expanded[c.id])}
+              isReplyTarget={replyingTo?.id === c.id}
+              replyBody={body}
+              onChangeReplyBody={setBody}
+              replyPosting={posting}
+              replyError={replyingTo?.id === c.id ? error : null}
               onReply={() => setReplyingTo(c)}
+              onCancelReply={() => {
+                setReplyingTo(null);
+                setBody('');
+                setError(null);
+              }}
+              onSubmitReply={() => void handlePost()}
               onToggleReplies={() => void loadReplies(c.id)}
               onReact={(type) => void setReaction(c.id, type)}
               onReactNested={(replyId, type) => void setReaction(replyId, type)}
@@ -342,7 +327,14 @@ function CommentRow({
   replies,
   repliesLoading,
   expanded,
+  isReplyTarget,
+  replyBody,
+  replyPosting,
+  replyError,
+  onChangeReplyBody,
   onReply,
+  onCancelReply,
+  onSubmitReply,
   onToggleReplies,
   onReact,
   onReactNested,
@@ -351,15 +343,32 @@ function CommentRow({
   replies?: CommentDTO[];
   repliesLoading: boolean;
   expanded: boolean;
+  isReplyTarget: boolean;
+  replyBody: string;
+  replyPosting: boolean;
+  replyError: string | null;
+  onChangeReplyBody: (next: string) => void;
   onReply: () => void;
+  onCancelReply: () => void;
+  onSubmitReply: () => void;
   onToggleReplies: () => void;
   onReact: (type: ReactionType) => void;
   onReactNested: (replyId: string, type: ReactionType) => void;
 }) {
+  const router = useRouter();
   return (
     <View style={styles.row}>
       <View style={styles.rowHeader}>
-        <Text style={styles.rowUser}>@{comment.user.username}</Text>
+        <Pressable
+          onPress={() => router.push(`/u/${encodeURIComponent(comment.user.username)}`)}
+          hitSlop={6}
+        >
+          <StyledUsername
+            username={comment.user.username}
+            cosmetics={comment.user}
+            style={styles.rowUser}
+          />
+        </Pressable>
         <Text style={styles.rowTime}>{relativeTime(comment.createdAt)}</Text>
       </View>
       <Text style={styles.rowBody}>{comment.body}</Text>
@@ -369,14 +378,24 @@ function CommentRow({
         onReact={onReact}
       />
       <View style={styles.rowActions}>
-        <Pressable onPress={onReply} hitSlop={6} style={styles.actionBtn}>
-          <MessageCircleReply color={colors.textSecondary} size={12} strokeWidth={2.25} />
-          <Text style={styles.actionBtnText}>Reply</Text>
+        <Pressable
+          onPress={isReplyTarget ? onCancelReply : onReply}
+          hitSlop={6}
+          style={styles.actionBtn}
+        >
+          <MessageCircleReply
+            color={isReplyTarget ? colors.primary : colors.textSecondary}
+            size={14}
+            strokeWidth={2.25}
+          />
+          <Text style={[styles.actionBtnText, isReplyTarget ? styles.actionBtnTextActive : null]}>
+            {isReplyTarget ? 'Cancel' : 'Reply'}
+          </Text>
         </Pressable>
         {comment.replyCount > 0 ? (
           <Pressable onPress={onToggleReplies} hitSlop={6} style={styles.actionBtn}>
             {repliesLoading ? (
-              <OrbitLoaderMini />
+              <StockWarsDots size="md" />
             ) : (
               <Text style={styles.actionBtnLink}>
                 {expanded ? 'Hide' : `View ${comment.replyCount}`} repl
@@ -386,12 +405,64 @@ function CommentRow({
           </Pressable>
         ) : null}
       </View>
+      {isReplyTarget ? (
+        <View style={styles.inlineReplyBox}>
+          <View style={styles.inlineReplyHeader}>
+            <CornerDownRight color={colors.primary} size={12} strokeWidth={2.25} />
+            <Text style={styles.inlineReplyHeaderText} numberOfLines={1}>
+              Reply to{' '}
+              <StyledUsername
+                username={comment.user.username}
+                cosmetics={comment.user}
+                style={styles.inlineReplyHeaderText}
+              />
+            </Text>
+          </View>
+          <View style={styles.composer}>
+            <TextInput
+              value={replyBody}
+              onChangeText={onChangeReplyBody}
+              placeholder="Type your reply…"
+              placeholderTextColor={colors.textSecondary}
+              style={styles.composerInput}
+              multiline
+              maxLength={500}
+              autoFocus
+            />
+            <Pressable
+              onPress={onSubmitReply}
+              disabled={!replyBody.trim() || replyPosting}
+              style={({ pressed }) => [
+                styles.postBtn,
+                !replyBody.trim() || replyPosting ? styles.postBtnDisabled : null,
+                pressed ? styles.postBtnPressed : null,
+              ]}
+            >
+              {replyPosting ? (
+                <StockWarsDots size="md" tone="onLime" />
+              ) : (
+                <Text style={styles.postBtnText}>Send</Text>
+              )}
+            </Pressable>
+          </View>
+          {replyError ? <Text style={styles.error}>{replyError}</Text> : null}
+        </View>
+      ) : null}
       {expanded && replies && replies.length > 0 ? (
         <View style={styles.replyThread}>
           {replies.map((r) => (
             <View key={r.id} style={styles.reply}>
               <View style={styles.rowHeader}>
-                <Text style={styles.rowUser}>@{r.user.username}</Text>
+                <Pressable
+                  onPress={() => router.push(`/u/${encodeURIComponent(r.user.username)}`)}
+                  hitSlop={6}
+                >
+                  <StyledUsername
+                    username={r.user.username}
+                    cosmetics={r.user}
+                    style={styles.rowUser}
+                  />
+                </Pressable>
                 <Text style={styles.rowTime}>{relativeTime(r.createdAt)}</Text>
               </View>
               <Text style={styles.rowBody}>{r.body}</Text>
@@ -417,41 +488,40 @@ function ReactionBar({
   viewerReaction: ReactionType | null;
   onReact: (type: ReactionType) => void;
 }) {
-  // Show reactions with non-zero counts first, then the rest after
-  // a divider so the bar reads "this comment has been REKT'd 4
-  // times" without burying the 0-count slots. When everything's 0
-  // we still show the full picker so first-tap is obvious.
-  const { active, inactive } = useMemo(() => {
-    const a: ReactionType[] = [];
-    const i: ReactionType[] = [];
-    for (const t of REACTION_ORDER) {
-      if (counts[t] > 0) a.push(t);
-      else i.push(t);
-    }
-    return { active: a, inactive: i };
-  }, [counts]);
-  const [showAll, setShowAll] = useState(false);
-  const visible = showAll || active.length === 0 ? REACTION_ORDER : active;
+  // Collapsed by default: show only reaction tiles that have
+  // count > 0 (so a thread reads "this got REKT'd 4 times" at a
+  // glance) plus a single `+` trigger. Tapping `+` swaps to the
+  // full 6-reaction picker; picking one auto-collapses again so
+  // the row stays compact.
+  const active = useMemo(() => REACTION_ORDER.filter((t) => counts[t] > 0), [counts]);
+  const [picking, setPicking] = useState(false);
+  const visible = picking ? REACTION_ORDER : active;
+
+  function handlePick(t: ReactionType) {
+    onReact(t);
+    setPicking(false);
+  }
 
   return (
     <View style={styles.reactionRow}>
       {visible.map((t) => {
         const isPicked = viewerReaction === t;
         const count = counts[t];
+        const Icon = REACTION_ICON[t];
         return (
           <Pressable
             key={t}
-            onPress={() => onReact(t)}
+            onPress={() => handlePick(t)}
             hitSlop={4}
             style={({ pressed }) => [
               styles.reactionChip,
               isPicked ? styles.reactionChipActive : null,
               pressed ? styles.reactionChipPressed : null,
             ]}
-            accessibilityLabel={`${REACTION_GLYPH[t].label} ${count}`}
+            accessibilityLabel={`${REACTION_LABEL[t]} ${count}`}
             accessibilityState={{ selected: isPicked }}
           >
-            <Text style={styles.reactionEmoji}>{REACTION_GLYPH[t].emoji}</Text>
+            <Icon size={18} />
             {count > 0 ? (
               <Text style={[styles.reactionCount, isPicked ? styles.reactionCountActive : null]}>
                 {count}
@@ -460,16 +530,25 @@ function ReactionBar({
           </Pressable>
         );
       })}
-      {!showAll && active.length > 0 && inactive.length > 0 ? (
+      {picking ? (
         <Pressable
-          onPress={() => setShowAll(true)}
+          onPress={() => setPicking(false)}
           hitSlop={4}
           style={styles.reactionMore}
-          accessibilityLabel="Show all reactions"
+          accessibilityLabel="Close reactions"
         >
-          <Smile color={colors.textSecondary} size={12} strokeWidth={2.25} />
+          <X color={colors.textSecondary} size={14} strokeWidth={2.25} />
         </Pressable>
-      ) : null}
+      ) : (
+        <Pressable
+          onPress={() => setPicking(true)}
+          hitSlop={4}
+          style={styles.reactionMore}
+          accessibilityLabel="Add a reaction"
+        >
+          <Plus color={colors.textSecondary} size={14} strokeWidth={2.25} />
+        </Pressable>
+      )}
     </View>
   );
 }
@@ -581,35 +660,35 @@ const styles = StyleSheet.create({
   rowTime: { fontFamily: 'Menlo', color: colors.textSecondary, fontSize: 11 },
   rowBody: { color: colors.textPrimary, fontSize: 14, lineHeight: 20 },
 
-  reactionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 4, marginTop: 4 },
+  reactionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 },
   reactionChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 2,
-    paddingHorizontal: 6,
-    paddingVertical: 3,
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
     borderRadius: radius.full,
     borderWidth: 1,
     borderColor: colors.border,
     backgroundColor: colors.surface,
-    minHeight: 22,
+    minHeight: 32,
+    minWidth: 32,
   },
   reactionChipActive: {
     borderColor: withAlpha(colors.primary, 0.6),
     backgroundColor: withAlpha(colors.primary, 0.12),
   },
   reactionChipPressed: { transform: [{ scale: 0.94 }] },
-  reactionEmoji: { fontSize: 13 },
   reactionCount: {
     fontFamily: 'Menlo',
-    fontSize: 11,
+    fontSize: 12,
     color: colors.textSecondary,
     fontWeight: '700',
   },
   reactionCountActive: { color: colors.primary },
   reactionMore: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
+    width: 32,
+    height: 32,
     borderRadius: radius.full,
     borderWidth: 1,
     borderColor: colors.border,
@@ -618,14 +697,34 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
 
-  rowActions: { flexDirection: 'row', gap: spacing.md, alignItems: 'center', marginTop: 4 },
+  rowActions: { flexDirection: 'row', gap: spacing.lg, alignItems: 'center', marginTop: 6 },
   actionBtn: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   actionBtnText: {
     fontFamily: 'Menlo',
-    fontSize: 10,
+    fontSize: 11,
     letterSpacing: 0.4,
     textTransform: 'uppercase',
     color: colors.textSecondary,
+    fontWeight: '700',
+  },
+  actionBtnTextActive: { color: colors.primary },
+
+  inlineReplyBox: {
+    marginTop: spacing.sm,
+    paddingTop: spacing.sm,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+    gap: spacing.xs,
+  },
+  inlineReplyHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  inlineReplyHeaderText: {
+    color: colors.primary,
+    fontFamily: 'Menlo',
+    fontSize: 11,
     fontWeight: '700',
   },
   actionBtnLink: {

@@ -5,9 +5,14 @@ import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { useApi } from '../lib/api';
 import { withAlpha } from '../lib/colors';
 import { colors, radius, spacing } from '../lib/theme';
-import { OrbitLoaderMini } from './OrbitLoader';
 
 type PerTypeKey = Exclude<keyof NotificationPrefs, 'notificationsEnabled'>;
+
+// Shared Switch color tuple so master + per-type rows always render
+// with the SAME track color. Inlining this twice with subtly
+// different shapes was making one row's switch read as a
+// different green than the others.
+const SWITCH_TRACK = { false: colors.surfaceElev, true: withAlpha(colors.primary, 0.6) };
 
 const PER_TYPE_ROWS: Array<{ key: PerTypeKey; label: string; sub: string }> = [
   {
@@ -68,7 +73,6 @@ export function NotificationsSection() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
-  const [savingKey, setSavingKey] = useState<keyof NotificationPrefs | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -91,7 +95,6 @@ export function NotificationsSection() {
     if (!prefs) return;
     const previous = prefs[key];
     setPrefs({ ...prefs, [key]: value });
-    setSavingKey(key);
     setError(null);
     try {
       const next = await api.patchNotificationPrefs({ [key]: value });
@@ -101,7 +104,6 @@ export function NotificationsSection() {
       setPrefs((cur) => (cur ? { ...cur, [key]: previous } : cur));
       setError("Couldn't save — tap to retry.");
     } finally {
-      setSavingKey(null);
     }
   }
 
@@ -125,16 +127,23 @@ export function NotificationsSection() {
             <Text style={styles.label}>Notifications</Text>
             {error ? <Text style={styles.error}>{error}</Text> : null}
           </View>
-          {loading || savingKey === 'notificationsEnabled' ? (
-            <OrbitLoaderMini />
-          ) : (
-            <Switch
-              value={master}
-              onValueChange={(v) => void patch('notificationsEnabled', v)}
-              trackColor={{ false: colors.surfaceElev, true: withAlpha(colors.primary, 0.6) }}
-              thumbColor={master ? colors.primary : colors.textSecondary}
-            />
-          )}
+          {/* The switch IS the affordance — no loader needed on
+              toggles. If the save fails, the bit rolls back and
+              the error line above explains why. */}
+          {/* No disabled gate on the master — looks immediately
+              interactive, and patch() returns early if prefs are
+              still loading. Track/thumb colors come from a shared
+              tuple so the master + per-type switches render
+              identically — was previously inlined twice with
+              slightly different `disabled` math, which made one
+              row's thumb look "off" relative to the others. */}
+          <Switch
+            value={master}
+            onValueChange={(v) => void patch('notificationsEnabled', v)}
+            trackColor={SWITCH_TRACK}
+            thumbColor={master ? colors.primary : colors.textSecondary}
+            ios_backgroundColor={colors.surfaceElev}
+          />
         </View>
 
         <Pressable
@@ -153,7 +162,7 @@ export function NotificationsSection() {
         {expanded
           ? PER_TYPE_ROWS.map((row, idx) => {
               const value = prefs ? Boolean(prefs[row.key]) : false;
-              const disabled = !master || loading;
+              const disabled = !master;
               return (
                 <View
                   key={row.key}
@@ -167,20 +176,14 @@ export function NotificationsSection() {
                     <Text style={styles.detailLabel}>{row.label}</Text>
                     <Text style={styles.detailSub}>{row.sub}</Text>
                   </View>
-                  {savingKey === row.key ? (
-                    <OrbitLoaderMini />
-                  ) : (
-                    <Switch
-                      value={value}
-                      disabled={disabled}
-                      onValueChange={(v) => void patch(row.key, v)}
-                      trackColor={{
-                        false: colors.surfaceElev,
-                        true: withAlpha(colors.primary, 0.6),
-                      }}
-                      thumbColor={value && !disabled ? colors.primary : colors.textSecondary}
-                    />
-                  )}
+                  <Switch
+                    value={value}
+                    disabled={disabled}
+                    onValueChange={(v) => void patch(row.key, v)}
+                    trackColor={SWITCH_TRACK}
+                    thumbColor={value ? colors.primary : colors.textSecondary}
+                    ios_backgroundColor={colors.surfaceElev}
+                  />
                 </View>
               );
             })

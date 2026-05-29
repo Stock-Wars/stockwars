@@ -19,9 +19,23 @@ const HEX_TO_RGB: Record<string, [number, number, number]> = (() => {
   return out;
 })();
 
-export function withAlpha(brandHex: string, alpha: number): string {
-  const rgb = HEX_TO_RGB[brandHex];
-  if (!rgb) return brandHex; // graceful degradation for off-palette inputs
+export function withAlpha(hex: string, alpha: number): string {
   const a = Math.max(0, Math.min(1, alpha));
-  return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${a})`;
+  // Cached lookup for the brand palette stays fast for the common
+  // case; for off-palette hex strings (e.g. the leaderboard's
+  // gold/silver/bronze metallic literals) we parse on the fly
+  // instead of returning the raw opaque hex — that was silently
+  // breaking the silver/bronze podium tiles, which then rendered
+  // as solid washed-out blocks instead of alpha-tinted surfaces.
+  const cached = HEX_TO_RGB[hex];
+  if (cached) {
+    return `rgba(${cached[0]}, ${cached[1]}, ${cached[2]}, ${a})`;
+  }
+  const match = /^#?([0-9a-fA-F]{6})$/.exec(hex);
+  if (!match) return hex;
+  const stripped = match[1];
+  const r = Number.parseInt(stripped.slice(0, 2), 16);
+  const g = Number.parseInt(stripped.slice(2, 4), 16);
+  const b = Number.parseInt(stripped.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${a})`;
 }

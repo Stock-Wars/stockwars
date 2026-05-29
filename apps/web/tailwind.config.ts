@@ -74,6 +74,20 @@ const config: Config = {
         display: ['var(--font-display)', 'system-ui', 'sans-serif'],
         body: ['var(--font-body)', 'system-ui', 'sans-serif'],
         mono: ['var(--font-mono)', 'ui-monospace', 'monospace'],
+        // VIP stock-name extras. These map to system-stack families
+        // so we don't ship more web-font bytes for a cosmetic that
+        // most users won't pick. Listed here so Tailwind's purge
+        // doesn't strip `font-serif` / `font-script` / etc. when
+        // they're added dynamically via stock-name-font.ts.
+        serif: ['ui-serif', 'Georgia', 'Cambria', 'serif'],
+        script: ['"Apple Chancery"', '"Brush Script MT"', 'cursive'],
+        fantasy: ['"Papyrus"', 'fantasy', 'system-ui'],
+        condensed: [
+          '"Helvetica Neue Condensed"',
+          '"Roboto Condensed"',
+          '"Arial Narrow"',
+          'sans-serif',
+        ],
       },
       keyframes: {
         'accordion-down': {
@@ -88,11 +102,23 @@ const config: Config = {
           from: { transform: 'translateX(0%)' },
           to: { transform: 'translateX(-50%)' },
         },
+        // Candle "tick" loader. Each bar collapses to a 30% bottom-
+        // anchored sliver, then springs back to full height — like a
+        // stock printing a new candle. Staggering the delay across
+        // adjacent bars makes the row read as a chart in motion.
+        // `transform-origin: bottom` is set on the element so the
+        // scaleY pivots from the floor instead of the center.
+        'candle-tick': {
+          '0%, 100%': { transform: 'scaleY(1)' },
+          '40%': { transform: 'scaleY(0.3)' },
+          '70%': { transform: 'scaleY(1.05)' },
+        },
       },
       animation: {
         'accordion-down': 'accordion-down 0.2s ease-out',
         'accordion-up': 'accordion-up 0.2s ease-out',
         marquee: 'marquee 40s linear infinite',
+        'candle-tick': 'candle-tick 1.2s ease-in-out infinite',
       },
     },
   },

@@ -9,8 +9,9 @@ import {
 import { useAuthedApi } from '@/lib/use-authed-api';
 import type { ShareTarget } from '@stockwars/api-client';
 import { Share2 } from 'lucide-react';
+import { usePostHog } from 'posthog-js/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ShareSheet, defaultShareItems } from './ShareSheet';
+import { ShareSheet, type ShareSheetItemMeta, defaultShareItems } from './ShareSheet';
 
 /**
  * Phase 5: one share button used everywhere. Behavior depends on
@@ -51,10 +52,6 @@ function isTouchDevice(): boolean {
   );
 }
 
-function hasNativeShare(): boolean {
-  return typeof navigator !== 'undefined' && typeof navigator.share === 'function';
-}
-
 export function ShareButton({
   message,
   size = 'md',
@@ -63,20 +60,33 @@ export function ShareButton({
   className,
 }: ShareButtonProps) {
   const api = useAuthedApi();
+  const posthog = usePostHog();
   const [open, setOpen] = useState(false);
   const [copiedTarget, setCopiedTarget] = useState<ShareTarget | null>(null);
-  const [useNative, setUseNative] = useState<boolean>(false);
+  const [isMobile, setIsMobile] = useState<boolean>(false);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
 
-  // Detect on mount — `isTouchDevice()` reads from window, so it
-  // can only run client-side and we want the first paint to match
-  // SSR (always render the popover-style button initially, then
-  // upgrade to native if available).
+  // Detect on mount — `isTouchDevice()` reads from window, so it can
+  // only run client-side and we want the first paint to match SSR
+  // (always render the popover trigger; filter the contents post-
+  // hydration). Mobile web no longer auto-fires `navigator.share` —
+  // showing our own brand-iconed sheet on mobile mirrors the mobile
+  // app's IG / Snap / TikTok affordances, which the native share
+  // sheet doesn't expose with comparable prominence.
   useEffect(() => {
-    setUseNative(hasNativeShare() && isTouchDevice());
+    setIsMobile(isTouchDevice());
   }, []);
 
-  const items = useMemo(() => defaultShareItems(), []);
+  const items = useMemo<ShareSheetItemMeta[]>(() => {
+    // Drop targets that don't make sense for the current device. We
+    // do this here (not in `defaultShareItems`) so the item list
+    // stays a single canonical definition and the runtime gate is
+    // colocated with the trigger that owns the dropdown.
+    return defaultShareItems().filter((item) => {
+      if (item.mobileOnly && !isMobile) return false;
+      return true;
+    });
+  }, [isMobile]);
 
   const logShare = useCallback(
     (target: ShareTarget) => {
@@ -85,22 +95,14 @@ export function ShareButton({
       // the user's perspective, no need to block on the audit log.
       // Errors are swallowed because they're irrelevant to UX.
       api.logShare({ context: message.context, contextId, target }).catch(() => undefined);
+      posthog?.capture('share_clicked', {
+        target,
+        context: message.context,
+        context_id: contextId,
+      });
     },
-    [api, message],
+    [api, message, posthog],
   );
-
-  const handleNative = useCallback(async () => {
-    if (!hasNativeShare()) return;
-    const text = getShareMessage(message, 'native');
-    const url = getShareUrl(message);
-    try {
-      await navigator.share({ title: 'Stock Wars', text, url });
-      logShare('native');
-    } catch (_err) {
-      // User cancelled — a cancelled share throws AbortError, which
-      // is expected. Don't log anything.
-    }
-  }, [logShare, message]);
 
   const handleSelect = useCallback(
     async (target: ShareTarget) => {
@@ -159,6 +161,9 @@ export function ShareButton({
         return;
       }
       if (target === 'snapchat') {
+        // Snapchat publishes a public web share endpoint that
+        // composes a Snap with the URL pre-attached on mobile and
+        // shows a Send-To picker on desktop.
         window.open(
           `https://www.snapchat.com/share?url=${encodeURIComponent(url)}`,
           '_blank',
@@ -167,21 +172,34 @@ export function ShareButton({
         setOpen(false);
         return;
       }
-
-      // Discord + TikTok: no public share intent and the
-      // app-deep-link variants we shipped earlier didn't actually
-      // compose anything — they just opened the app to a blank
-      // surface. Removed from the menu; if these targets reach
-      // here (e.g. via a stale navigator.share fallback) we
-      // gracefully degrade to a clipboard copy.
-      if (target === 'discord' || target === 'tiktok') {
+      if (target === 'mail') {
+        window.location.href = `mailto:?subject=${encodeURIComponent('Stock Wars')}&body=${encodeURIComponent(text)}`;
+        setOpen(false);
+        return;
+      }
+      // Instagram / TikTok / Discord: no public web share intent that
+      // would compose a post with the link pre-attached. Same
+      // pragmatic pattern as the mobile app — copy the URL to the
+      // clipboard and open the app (deep-link first, then web) so
+      // the user lands in the right place with the link ready to
+      // paste. Less magical than a real share intent but at least
+      // the button does something useful instead of silently dying.
+      if (target === 'instagram' || target === 'tiktok' || target === 'discord') {
         try {
-          await navigator.clipboard.writeText(text);
+          await navigator.clipboard.writeText(`${text} ${url}`);
           setCopiedTarget(target);
           window.setTimeout(() => setCopiedTarget(null), 1400);
         } catch {
-          // ignore — clipboard denied; user can use copy-link
+          // ignore — clipboard denied; the open-the-app step below
+          // still runs so the user reaches the destination.
         }
+        const dest =
+          target === 'instagram'
+            ? 'https://www.instagram.com/'
+            : target === 'tiktok'
+              ? 'https://www.tiktok.com/'
+              : 'https://discord.com/channels/@me';
+        window.open(dest, '_blank', 'noopener,noreferrer');
         return;
       }
       if (target === 'copy') {
@@ -212,30 +230,22 @@ export function ShareButton({
     <div ref={wrapperRef} className={`relative ${className ?? ''}`}>
       <button
         type="button"
-        onClick={() => {
-          if (useNative) {
-            void handleNative();
-            return;
-          }
-          setOpen((prev) => !prev);
-        }}
-        aria-haspopup={useNative ? undefined : 'menu'}
-        aria-expanded={useNative ? undefined : open}
+        onClick={() => setOpen((prev) => !prev)}
+        aria-haspopup="menu"
+        aria-expanded={open}
         className={variant === 'icon' ? `${baseClasses} h-8 w-8` : `${baseClasses}`}
       >
         <Share2 className={iconSize} />
         {variant === 'chip' ? <span>Share</span> : null}
       </button>
-      {!useNative ? (
-        <ShareSheet
-          open={open}
-          items={items}
-          onSelect={handleSelect}
-          onClose={() => setOpen(false)}
-          anchor={anchor}
-          copiedTarget={copiedTarget}
-        />
-      ) : null}
+      <ShareSheet
+        open={open}
+        items={items}
+        onSelect={handleSelect}
+        onClose={() => setOpen(false)}
+        anchor={anchor}
+        copiedTarget={copiedTarget}
+      />
     </div>
   );
 }

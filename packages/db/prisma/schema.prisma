@@ -26,6 +26,10 @@ enum StockStatus {
 enum TradeType {
   BUY
   SELL
+  // Phase 6: settlement row written when admin force-deletes a stock and
+  // chooses to settle holders at the last price. Excluded from user-facing
+  // P&L / leaderboard / win-share queries — included in admin/audit views.
+  FORCE_LIQUIDATION
 }
 
 enum TransactionReason {
@@ -78,6 +82,59 @@ enum NotificationKind {
   // (recipient, kind, actorId) tuple via the same lifetime check
   // we use for LIKE_ON_YOUR_STOCK).
   REFERRAL_PAID
+  // Phase 6 follow-up: an admin force-deleted a stock you held
+  // (holder refund) or created (creator-fee refund). One kind
+  // covers both — the recipient context lives in the preview line
+  // ("Your position was settled at $X" vs "Your $1,000 creation
+  // fee was refunded"). Honors the `notifyAdminActions` per-user pref.
+  STOCK_FORCE_DELETED
+  // Phase 6 follow-up: an admin issued a strike against you. Covers
+  // all three levels (1 = warning, 2 = 7-day ban, 3 = permanent) —
+  // the level + reason + expiry are pre-formatted in the preview
+  // line so the bell speaks plain English. Honors `notifyAdminActions`.
+  STRIKE_ISSUED
+  // Phase 6 follow-up: an admin force-renamed a stock you held or
+  // created. Preview carries the old → new ticker + reason so the
+  // user understands what their position turned into. Honors
+  // `notifyAdminActions`.
+  STOCK_FORCE_RENAMED
+  // Phase 6 follow-up: the user's admin role changed — promoted to
+  // full admin, promoted to watcher, or demoted back to none.
+  // Server pre-formats the preview so the bell speaks plain English
+  // ("Promoted to admin by @owner"). Honors `notifyAdminActions`.
+  ROLE_CHANGED
+  // Phase 6.6: comment-only ban applied / lifted by an admin.
+  // COMMENT_BANNED carries the until-timestamp + reason in the
+  // preview; COMMENT_UNBANNED is the matching pair fired when an
+  // admin clears the ban OR when commentBannedUntil naturally
+  // expires (unban-expiration job). Honors `notifyAdminActions`.
+  COMMENT_BANNED
+  COMMENT_UNBANNED
+  // Phase 6.6: a Strike-2 (7-day) write-ban auto-expired and the
+  // user's `activeBanUntil` was cleared. Fired by the daily
+  // strike-expiration job so the unbanned user gets a bell row when
+  // they next visit. Honors `notifyAdminActions`.
+  STRIKE_EXPIRED
+  // Phase 6 follow-up: an admin manually adjusted the user's cash
+  // balance (gift, refund, mistake-fix, abuse remediation). Preview
+  // carries the signed amount + admin-typed reason so the recipient
+  // sees why their balance moved without having to inspect the
+  // Transaction audit log. Honors `notifyAdminActions`.
+  BALANCE_ADJUSTED
+  // Phase 7 follow-on: a Stripe purchase completed — currency pack,
+  // first VIP invoice, or VIP renewal. Single kind for all three;
+  // the preview carries the type ("$30,000 cash credited" / "Welcome
+  // to VIP" / "VIP renewed through Apr 5"). Receipt emails (Chunk 2)
+  // are the existing surface; this kind drives the in-app bell.
+  // Always shown — no per-user mute (these are transactional and the
+  // user explicitly initiated the payment).
+  PURCHASE_COMPLETED
+  // Phase 7 follow-on: a prestige badge was earned, lost (Mythic
+  // transferred away), or regained. Preview line carries the tier +
+  // earned-path text. Always shown — these are infrequent
+  // achievement events and gating them behind a per-user mute would
+  // hide the most rewarding feedback in the badge ladder.
+  BADGE_EARNED
 }
 
 enum LeaderboardCategory {
@@ -86,43 +143,207 @@ enum LeaderboardCategory {
   TOP_STOCKS_WEEKLY
 }
 
+// Phase 6: report queue. Categorizes WHAT was reported, WHY, and the
+// admin's resolution. Targets are STOCK / COMMENT / USER; the targetId
+// is interpreted per type. NER-flagged stocks land in the queue as
+// REAL_PERSON_NONFAMOUS with reporterId = the system user.
+enum ReportTargetType {
+  STOCK
+  COMMENT
+  USER
+}
+
+enum ReportReason {
+  HATE_SPEECH
+  SEXUAL_CONTENT
+  TARGETED_HARASSMENT
+  // Doxxing / non-public-figure naming. Auto-flagged on stock creation
+  // when the NER hits; manually flagged for the user/comment cases.
+  REAL_PERSON_NONFAMOUS
+  SPAM
+  OTHER
+}
+
+enum ReportStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  DUPLICATE
+}
+
+// Phase 7 follow-on: prestige badge ladder. Five tiers earnable via two
+// paths each (paid + grind). Bronze through Platinum persist forever
+// once earned; Mythic is a current-state crown — only one user holds
+// it at a time, and the recomputeMythic flow transfers it as the
+// all-time net-worth #1 changes.
+enum PrestigeTier {
+  BRONZE
+  SILVER
+  GOLD
+  PLATINUM
+  MYTHIC
+}
+
+// How a user earned a tier. Tracking the path matters for analytics
+// (do users grind to Silver or subscribe to it?) and for tooltip copy
+// (the badge says either "Reached $100k net worth" or "Active VIP").
+// HYBRID = both paid and grind conditions met when awarded.
+enum BadgeEarnSource {
+  PAID
+  GRIND
+  HYBRID
+}
+
+// Phase 7: Stripe-driven monetization. Subscription is the recurring VIP
+// product (monthly / yearly). Local state is kept in sync by webhooks —
+// Stripe is source of truth for status, but we mirror so the hot-path
+// `isVip()` check is one indexed Postgres read instead of a Stripe call.
+enum SubscriptionStatus {
+  ACTIVE
+  // Payment failed but we're inside Stripe's retry window. UI can show
+  // a soft "Update payment method" nag without revoking VIP yet.
+  PAST_DUE
+  // User canceled. Sub may still be inside the paid period — check
+  // `currentPeriodEnd` before revoking perks.
+  CANCELED
+  // Checkout completed but the first invoice hasn't confirmed payment
+  // yet. Treat as not-VIP until it flips ACTIVE via invoice.paid.
+  INCOMPLETE
+  INCOMPLETE_EXPIRED
+  UNPAID
+}
+
+enum SubscriptionPlan {
+  VIP_MONTHLY
+  VIP_YEARLY
+}
+
+enum PurchaseStatus {
+  PENDING
+  COMPLETED
+  FAILED
+  REFUNDED
+  PARTIAL_REFUND
+}
+
+// Phase 7: fixed currency-pack tiers. Naming follows the gross USD price
+// (PACK_099 = $0.99) so the tier alone tells you the price point. The
+// in-game cash + bonus % live in `packages/config/src/currency-packs.ts`,
+// keyed by this enum — single source of truth for what each tier grants.
+enum CurrencyPackTier {
+  PACK_099
+  PACK_199
+  PACK_499
+  PACK_999
+  PACK_1999
+  PACK_4999
+  PACK_9999
+}
+
+// VIP-only clans. PUBLIC clans are joinable directly by any VIP; INVITE_ONLY
+// clans require an accepted ClanInvite row. Visibility is mutable by owner /
+// admins after creation.
+enum ClanVisibility {
+  PUBLIC
+  INVITE_ONLY
+}
+
+enum ClanRole {
+  OWNER
+  ADMIN
+  MEMBER
+}
+
+enum ClanInviteStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  REVOKED
+}
+
+// Clan chat message kinds. USER messages have a userId + body the
+// member typed; SYSTEM messages are auto-posted by the clan service
+// for membership events (join/leave/kick/disband) and don't surface a
+// real author — the renderer formats them from the `kind` + actor
+// metadata. Disband is recorded for completeness but the clan row
+// becomes inaccessible immediately after, so it's effectively a
+// final tombstone for audit replay.
+enum ClanMessageKind {
+  USER
+  SYSTEM_JOIN
+  SYSTEM_LEAVE
+  SYSTEM_KICK
+  SYSTEM_DISBAND
+}
+
 model User {
-  id                       String    @id @default(cuid())
-  clerkId                  String?   @unique
-  username                 String    @unique
-  email                    String?   @unique
-  cashBalance              BigInt    @default(1000000)
-  isAdmin                  Boolean   @default(false)
-  isBanned                 Boolean   @default(false)
-  banReason                String?
+  id                        String    @id @default(cuid())
+  clerkId                   String?   @unique
+  username                  String    @unique
+  email                     String?   @unique
+  cashBalance               BigInt    @default(1000000)
+  isAdmin                   Boolean   @default(false)
+  // Phase 6 follow-up: read-only admin role. Watchers can see every
+  // /admin page but cannot perform any mutating action. Mutually
+  // exclusive with isAdmin in normal flow (a full admin doesn't need
+  // watcher rights), but no DB constraint enforces it — the
+  // promotion UI just toggles one off when the other goes on.
+  isWatcher                 Boolean   @default(false)
+  isBanned                  Boolean   @default(false)
+  banReason                 String?
+  // Phase 6: time-bounded write-ban distinct from `isBanned`. Strike 2
+  // sets this to now+7d; the strike-expiration job clears it back to
+  // null when the window passes. Strike 3 also flips `isBanned = true`
+  // so the auth middleware short-circuits at 403; this field stays
+  // populated (far future) to keep `requireNotBanned` self-contained
+  // for code paths that bypass auth (tests, internal callers). Reads
+  // are cheap (one column on the in-memory `req.user`).
+  activeBanUntil            DateTime?
+  // Phase 6: marker for non-human accounts (the "system" user that
+  // attributes auto-generated reports / notifications). Filter
+  // `WHERE systemAccount = false` from any user-facing list — leaderboards,
+  // search, top holders, discovery — so the system row never surfaces.
+  systemAccount             Boolean   @default(false)
+  // Marker for hand-rolled personality bots seeded by admin. Treated
+  // as regular users in terms of trading, posting comments, and
+  // appearing on leaderboards. Conditionally filtered out of
+  // "temporary" surfaces (leaderboards, discovery, trending) when the
+  // global `bots_enabled` Setting flips to "false" — their historical
+  // trades stay queryable so toggling off doesn't rewrite history.
+  isBot                     Boolean   @default(false)
   // Phase 2.6 reset: distinct from isBanned. Self-deletion frees the email
   // and username slots so the user (or anyone else) can sign up with them
   // again. Trades referencing this row stay readable but render as `@deleted`.
-  isDeleted                Boolean   @default(false)
-  strikes                  Int       @default(0)
-  hasPurchasedStarterPack  Boolean   @default(false)
-  referralCode             String    @unique
-  referredByUserId         String?
-  referralCount            Int       @default(0)
-  lastDailyClaimAt         DateTime?
-  streakDays               Int       @default(0)
-  createdAt                DateTime  @default(now())
-  accountClaimedAt         DateTime?
-  firstSessionAt              DateTime?
-  lastSessionAt               DateTime?
-  claimPromptDismissedCount   Int       @default(0)
-  claimPromptLastShownAt      DateTime?
-  cosmeticUnlockedAt          DateTime?
-  engagementMilestones        Json      @default("{}")
+  isDeleted                 Boolean   @default(false)
+  // Phase 6: denormalized cache of the user's currently-non-expired strike
+  // count. NOT authoritative — `UserStrike` rows filtered by
+  // `expiresAt > now() OR expiresAt IS NULL` are the source of truth. The
+  // strikes service increments / decrements this in the same transaction
+  // that creates a row, so reads on the hot path stay one-column.
+  strikes                   Int       @default(0)
+  hasPurchasedStarterPack   Boolean   @default(false)
+  referralCode              String    @unique
+  referredByUserId          String?
+  referralCount             Int       @default(0)
+  lastDailyClaimAt          DateTime?
+  streakDays                Int       @default(0)
+  createdAt                 DateTime  @default(now())
+  accountClaimedAt          DateTime?
+  firstSessionAt            DateTime?
+  lastSessionAt             DateTime?
+  claimPromptDismissedCount Int       @default(0)
+  claimPromptLastShownAt    DateTime?
+  cosmeticUnlockedAt        DateTime?
+  engagementMilestones      Json      @default("{}")
 
   // Phase 3.3: opt-out of the daily email digest. Default ON for new
   // users; the unsubscribe link in the email and the settings toggle
   // both flip this.
-  emailDigestEnabled       Boolean   @default(true)
+  emailDigestEnabled Boolean   @default(true)
   // Phase 3.3: soft ban from posting comments / replies / reactions.
   // Mod tools set this; reads >= now() block writes through the
   // comment service.
-  commentBannedUntil       DateTime?
+  commentBannedUntil DateTime?
 
   // Phase 3.3 follow-up: per-recipient notification preferences. The
   // master `notificationsEnabled` is the kill switch — when false the
@@ -130,102 +351,280 @@ model User {
   // the per-kind flags below. Per-kind flags then gate individual
   // notification kinds when the master is on. All default true so
   // existing users keep getting notifications until they opt out.
-  notificationsEnabled              Boolean @default(true)
-  notifyCommentsOnHeldStock         Boolean @default(true)
-  notifyRepliesToYourComment        Boolean @default(true)
-  notifyReactionsOnYourComment      Boolean @default(true)
-  notifyBuysOfYourStock             Boolean @default(true)
-  notifySellsOfYourStock            Boolean @default(true)
+  notificationsEnabled         Boolean @default(true)
+  notifyCommentsOnHeldStock    Boolean @default(true)
+  notifyRepliesToYourComment   Boolean @default(true)
+  notifyReactionsOnYourComment Boolean @default(true)
+  notifyBuysOfYourStock        Boolean @default(true)
+  notifySellsOfYourStock       Boolean @default(true)
   // Phase 4 follow-up: covers all three leaderboard-rank kinds
   // (TRADER / CREATOR / STOCK). Splitting it into three toggles is
   // overkill — users either care about leaderboard nudges or they
   // don't.
-  notifyLeaderboardAppearances      Boolean @default(true)
+  notifyLeaderboardAppearances Boolean @default(true)
   // Phase 4 follow-up: gates LIKE_ON_YOUR_STOCK notifications.
-  notifyLikesOnYourStock            Boolean @default(true)
+  notifyLikesOnYourStock       Boolean @default(true)
   // Phase 5: gates REFERRAL_PAID notifications. Default ON because
   // the payout-confirmation pulse is the whole point of the
   // referral loop — silencing it by default would defeat the
   // mechanic. Settings page exposes the toggle alongside the
   // other per-kind flags.
-  notifyReferralPayouts             Boolean @default(true)
+  notifyReferralPayouts        Boolean @default(true)
+  // Phase 6: gates STOCK_FORCE_DELETED notifications (and any
+  // future admin-action notifications that get added). Default ON
+  // because force-delete refunds are real money movements; muting
+  // them by default would silence the only signal the user gets.
+  notifyAdminActions           Boolean @default(true)
 
   // Phase 4: first time the user appeared in the top 10 of any
   // leaderboard. The leaderboard handlers fan-out a background
   // recordEngagement('first_leaderboard_appearance') for any user
   // in the current top 10 whose timestamp is null; the engagement
   // helper's idempotency keeps repeat calls cheap.
-  firstLeaderboardAppearanceAt      DateTime?
+  firstLeaderboardAppearanceAt DateTime?
 
-  stocksCreated  Stock[]            @relation("StockCreator")
-  holdings       Holding[]
-  trades         Trade[]
-  transactions   Transaction[]
-  reportsFiled   ModerationReport[]
-  comments       Comment[]
-  reactions      CommentReaction[]
-  notifications  Notification[]     @relation("UserNotifications")
-  realizedPnl    RealizedPnl[]
+  // Phase 7: Stripe customer id, lazy-created on first checkout.
+  // Unique so we can resolve back from a Stripe webhook payload.
+  stripeCustomerId        String?   @unique
+  // Phase 7 VIP cosmetics. All values come from a CURATED palette
+  // (see packages/config/src/vip-cosmetics.ts). No arbitrary input —
+  // every render-time string is validated against the curated set
+  // server-side before write so a compromised client can't ship a
+  // raw hex/glyph through.
+  //
+  // `vipProfileFlairId` was here in an earlier draft; it's been
+  // retired in favor of the prestige badge system (Bronze / Silver /
+  // Gold / Platinum / Mythic), which occupies the same render slot
+  // next to the username with richer semantics.
+  vipUsernameColor        String?
+  vipUsernameGlow         Boolean   @default(false)
+  vipBadgeIds             String[]  @default([])
+  // VIP-uploaded profile avatar. Stored as a Vercel Blob URL — the
+  // upload route enforces size + MIME type before persisting. When
+  // set, the profile circle renders this image instead of the
+  // lime-tinted initial. Survives cancellation (matches the rest of
+  // the cosmetic-persistence pattern; punishing users for a payment
+  // lapse on a previously-set cosmetic feels bad).
+  profileImageUrl         String?
+  // Phase 7 — DENORMALIZED FIELDS, currently unwritten. Originally
+  // intended as a hot-path cache for the per-user monthly creation
+  // counter, with lazy-reset against `stockCreationsResetAt`. Writing
+  // to them inside `createStock`'s Serializable transaction overlapped
+  // predicate-lock sets with applyBalanceChange's cashBalance updates
+  // on Neon Postgres and tripped retry-loop conflicts that broke the
+  // existing trades / createStock test suite. The cap is now enforced
+  // by counting actual Stock rows (`Stock.count(creatorId, createdAt
+  // >= startOfMonth(now))`) which is fast against the existing
+  // (creatorId, createdAt) index.
+  //
+  // To reactivate: either drop SERIALIZABLE for the createStock
+  // transaction (and accept whatever isolation guarantees go with
+  // that), OR fold the counter increment into a single combined
+  // user.update with the existing cashBalance writes so the User row
+  // is touched only once per transaction.
+  stockCreationsThisMonth Int       @default(0)
+  stockCreationsResetAt   DateTime?
+
+  // Phase 7 follow-on: prestige badge ladder tracking.
+  // - cumulativeVipDays: total days of active VIP across all
+  //   subscriptions. Drives the Gold (90 days) and Platinum (365
+  //   days) paid paths. The yearly $39.99 pass instantly grants 365
+  //   days of cumulative tenure (one-shot at purchase); the daily
+  //   tenure job increments by 1 only for ACTIVE VIP_MONTHLY users
+  //   (yearly is excluded so it doesn't double-credit).
+  // - vipDaysLastIncrementedAt: marker for the daily increment
+  //   job's idempotency. Updated when the job credits a day.
+  // - peakNetWorthCents: sticky high-water mark of cash + holdings
+  //   value, BigInt cents. Drives the grind paths (Bronze ≥ $10k =
+  //   100M cents, Silver ≥ $100k = 1B, Gold ≥ $1M = 10B). Once a
+  //   user hits a threshold the badge persists; current net worth
+  //   dropping back doesn't strip the badge.
+  cumulativeVipDays         Int       @default(0)
+  vipDaysLastIncrementedAt  DateTime?
+  peakNetWorthCents         BigInt    @default(0)
+  // The tier the user chose to display next to their username. When
+  // null, surfaces auto-fall back to the user's highest live tier
+  // (so a fresh Bronze earner sees it immediately without explicit
+  // equip). Service-layer validates ownership at write time, and
+  // the read-time effective-badge helper falls back gracefully if
+  // the equipped tier is no longer live (e.g. Mythic transferred
+  // away).
+  equippedBadge             PrestigeTier?
+
+  stocksCreated     Stock[]                @relation("StockCreator")
+  holdings          Holding[]
+  trades            Trade[]
+  transactions      Transaction[]
+  // Phase 7
+  subscription      Subscription?
+  purchases         Purchase[]
+  badges            UserBadge[]
+  // Phase 6: split into "filed by me" / "reviewed by me" so the admin
+  // queue can join the reviewing admin without a second query.
+  reportsFiled      ModerationReport[]     @relation("ReportsFiled")
+  reportsReviewed   ModerationReport[]     @relation("ReportsReviewed")
+  // Phase 6: strikes RECEIVED vs strikes ISSUED (admin attribution).
+  userStrikes       UserStrike[]           @relation("UserStrikes")
+  strikesIssued     UserStrike[]           @relation("StrikesIssued")
+  comments          Comment[]
+  reactions         CommentReaction[]
+  notifications     Notification[]         @relation("UserNotifications")
+  realizedPnl       RealizedPnl[]
   netWorthSnapshots UserNetWorthSnapshot[]
-  stockLikes     StockLike[]
-  stockViews     StockView[]
+  stockLikes        StockLike[]
+  stockViews        StockView[]
+  // VIP Clans. A user is in at most one clan at a time — enforced by the
+  // unique constraint on ClanMember.userId, so this is a 0..1 relation.
+  clanMembership      ClanMember?
+  clansOwned          Clan[]         @relation("ClanOwner")
+  clanInvitesSent     ClanInvite[]   @relation("ClanInviter")
+  clanInvitesReceived ClanInvite[]   @relation("ClanInvitee")
+  clanMessagesAuthored ClanMessage[]  @relation("ClanMessageAuthor")
+  clanMessagesActedOn  ClanMessage[]  @relation("ClanMessageActor")
+  // User-initiated blocks. Symmetric in effect (either side cannot
+  // see the other's stocks/comments/profile) but stored as a single
+  // directional row keyed on the blocker — the queries that enforce
+  // the block check both directions with an `OR` clause.
+  blocksInitiated UserBlock[] @relation("BlockerInitiated")
+  blocksReceived  UserBlock[] @relation("BlockedReceived")
 
   @@index([referredByUserId])
+  @@index([activeBanUntil])
+  @@index([systemAccount])
+  @@index([isWatcher])
+  @@index([isBot])
+}
+
+/// User-to-user block. When `blocker` blocks `blocked`, both sides
+/// lose visibility of the other across the app: discovery and
+/// leaderboards omit each other's stocks, comment threads hide each
+/// side's messages, stock detail pages return 404, and comment
+/// posting is rejected when either side has the other blocked.
+///
+/// Uniqueness is on the (blocker, blocked) pair so the same user can
+/// be blocked by many people and block many people, but a given pair
+/// only has one row. Self-blocks are rejected at the service layer.
+model UserBlock {
+  id        String   @id @default(cuid())
+  blockerId String
+  blockedId String
+  createdAt DateTime @default(now())
+  /// Optional reason captured at block time. Surfaced back to the
+  /// blocker on the Settings → Blocked users list; never shown to
+  /// the blocked side.
+  reason    String?
+
+  blocker User @relation("BlockerInitiated", fields: [blockerId], references: [id], onDelete: Cascade)
+  blocked User @relation("BlockedReceived", fields: [blockedId], references: [id], onDelete: Cascade)
+
+  @@unique([blockerId, blockedId])
+  @@index([blockedId])
+}
+
+// Generic singleton-key/value store for global runtime flags that
+// don't deserve a column on a domain table or a full env-var
+// (server-restart required) flip. First user: `bots_enabled` —
+// admin-controlled toggle that gates whether seeded personality
+// bots are visible in leaderboards/discovery and whether the bot
+// tick engine is active. Keep this table small; if it grows past
+// a handful of keys move to a typed config service.
+model Setting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
 }
 
 model Stock {
-  id               String      @id @default(cuid())
-  ticker           String      @unique
-  displayName      String
-  description      String?     @db.Text
-  creatorId        String
-  cashIn           BigInt      @default(0)
-  sharesOut        BigInt      @default(0)
+  id                 String      @id @default(cuid())
+  ticker             String      @unique
+  displayName        String
+  description        String?     @db.Text
+  creatorId          String
+  cashIn             BigInt      @default(0)
+  sharesOut          BigInt      @default(0)
   // High-water mark of cashIn over the stock's lifetime. Used to derive ATH
   // price at display time via priceCents(maxCashInCents). Never goes down.
-  maxCashInCents   BigInt      @default(0)
-  volume24hCents   BigInt      @default(0)
-  holderCount      Int         @default(0)
+  maxCashInCents     BigInt      @default(0)
+  volume24hCents     BigInt      @default(0)
+  holderCount        Int         @default(0)
   // Phase 4 follow-up: denormalized counts for likes + unique
   // viewers. Both are kept in sync inside the same transaction
   // that mutates the underlying StockLike / StockView rows so a
   // discovery-feed read never needs to COUNT(*) at request time.
-  likeCount        Int         @default(0)
-  viewerCount      Int         @default(0)
-  status           StockStatus @default(ACTIVE)
-  moderationFlag   String?
-  createdAt        DateTime    @default(now())
-  lastTradedAt     DateTime    @default(now())
-  listedAt         DateTime?
+  likeCount          Int         @default(0)
+  viewerCount        Int         @default(0)
+  status             StockStatus @default(ACTIVE)
+  moderationFlag     String?
+  // Phase 6: admin force-actions on a stock. Force-deleted stocks stay in
+  // the row store (don't drop — preserves trade/comment FKs) but are
+  // filtered from every user-facing list (discovery, leaderboards, search,
+  // top holders). The detail page resolves to a "removed" state instead
+  // of 404 so existing share links don't break. Force-rename preserves
+  // the first-rename target so the audit trail can prove what was
+  // originally there.
+  forceDeletedAt     DateTime?
+  forceRenamedAt     DateTime?
+  originalTicker     String?
+  originalName       String?
+  // Phase 7 VIP custom branding. Colors + glyph come from the curated
+  // palette in `packages/config/src/vip-cosmetics.ts`; description is
+  // free-text capped at 200 chars at the route layer. All four are
+  // editable only while the creator's VIP is active — but the values
+  // PERSIST if VIP later lapses. (Same rationale as `isVerified`:
+  // punishing the stock for the creator's payment lapse feels bad.)
+  customColorPrimary String?
+  customColorAccent  String?
+  customGlyphId      String?
+  customDescription  String?     @db.VarChar(200)
+  // VIP-uploaded stock tile. Vercel Blob URL — when set, supersedes
+  // the auto-generated default tile AND any color/glyph palette. The
+  // upload route enforces size + MIME before persisting.
+  customImageUrl     String?
+  // Phase 7: lime checkmark next to the ticker. Set to true at create
+  // time when the creator was VIP. Persists across the creator's VIP
+  // lapses — once verified, stays verified. Admins can clear via the
+  // admin shell if a stock is later force-renamed/deleted.
+  isVerified         Boolean     @default(false)
+  // VIP Clans: when set, this stock is scoped to a single clan — only
+  // members can see, trade, or appear on its leaderboard. Null = global
+  // stock (the default). Pricing curve, creation cost, and trade
+  // mechanics are identical between scoped and global stocks.
+  clanId             String?
+  createdAt          DateTime    @default(now())
+  lastTradedAt       DateTime    @default(now())
+  listedAt           DateTime?
 
-  creator       User           @relation("StockCreator", fields: [creatorId], references: [id])
-  holdings      Holding[]
-  trades        Trade[]
-  priceHistory  PriceHistory[]
-  comments      Comment[]
-  tradeWindows  StockTradeWindow[]
-  realizedPnl   RealizedPnl[]
-  likes         StockLike[]
-  views         StockView[]
+  creator      User               @relation("StockCreator", fields: [creatorId], references: [id])
+  clan         Clan?              @relation(fields: [clanId], references: [id])
+  holdings     Holding[]
+  trades       Trade[]
+  priceHistory PriceHistory[]
+  comments     Comment[]
+  tradeWindows StockTradeWindow[]
+  realizedPnl  RealizedPnl[]
+  likes        StockLike[]
+  views        StockView[]
 
   @@index([cashIn(sort: Desc)])
   @@index([volume24hCents(sort: Desc)])
   @@index([createdAt(sort: Desc)])
   @@index([status])
   @@index([creatorId])
+  @@index([forceDeletedAt])
+  @@index([clanId])
 }
 
 model Holding {
-  id                   String   @id @default(cuid())
-  userId               String
-  stockId              String
-  shares               BigInt
+  id                  String   @id @default(cuid())
+  userId              String
+  stockId             String
+  shares              BigInt
   // Cumulative cash spent on currently-held shares (excludes fees). Avg cost
   // is computed at display time as totalCashSpentCents / shares so we never
   // store sub-cent prices in integer cents — that was the avg-cost rounding
   // bug we hit on sub-dollar stocks. See trades.ts for the proportional
   // adjustment on partial sells.
-  totalCashSpentCents  BigInt
+  totalCashSpentCents BigInt
   // Phase 4: cost basis used for realized P&L on sells. INCLUDES the fees
   // paid on each buy — that's what makes a no-movement buy→sell round-trip
   // produce a realized P&L of `-(buyFee + sellFee)` rather than just
@@ -233,9 +632,9 @@ model Holding {
   // answer different questions and conflating them later when you need
   // both is worse than the storage cost now: avg cost UI reads from
   // `totalCashSpentCents`; realized P&L reads from `costBasisCents`.
-  costBasisCents       BigInt   @default(0)
-  createdAt            DateTime @default(now())
-  updatedAt            DateTime @updatedAt
+  costBasisCents      BigInt   @default(0)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
 
   user  User  @relation(fields: [userId], references: [id])
   stock Stock @relation(fields: [stockId], references: [id])
@@ -246,15 +645,15 @@ model Holding {
 }
 
 model Trade {
-  id                  String    @id @default(cuid())
-  userId              String
-  stockId             String
-  type                TradeType
-  shares              BigInt
-  pricePerShareCents  BigInt
-  totalCents          BigInt
-  feeCents            BigInt    @default(0)
-  createdAt           DateTime  @default(now())
+  id                 String    @id @default(cuid())
+  userId             String
+  stockId            String
+  type               TradeType
+  shares             BigInt
+  pricePerShareCents BigInt
+  totalCents         BigInt
+  feeCents           BigInt    @default(0)
+  createdAt          DateTime  @default(now())
 
   user  User  @relation(fields: [userId], references: [id])
   stock Stock @relation(fields: [stockId], references: [id])
@@ -275,53 +674,103 @@ model PriceHistory {
 }
 
 model Transaction {
-  id                  String            @id @default(cuid())
-  userId              String
-  amountCents         BigInt
-  balanceBeforeCents  BigInt
-  balanceAfterCents   BigInt
-  reason              TransactionReason
-  externalRef         String?           @unique
-  metadata            Json?
-  createdAt           DateTime          @default(now())
+  id                 String            @id @default(cuid())
+  userId             String
+  amountCents        BigInt
+  balanceBeforeCents BigInt
+  balanceAfterCents  BigInt
+  reason             TransactionReason
+  externalRef        String?           @unique
+  metadata           Json?
+  createdAt          DateTime          @default(now())
 
   user User @relation(fields: [userId], references: [id])
 
   @@index([userId, createdAt(sort: Desc)])
 }
 
+// Phase 6: report queue. Users can file reports against stocks, comments,
+// or other users. NER-flagged stocks land here automatically (reporter is
+// the system user, reason = REAL_PERSON_NONFAMOUS). Admins resolve via
+// /api/admin/reports/:id/resolve which records the disposition + optional
+// follow-up action (force-delete, strike, etc.) atomically.
+//
+// Originally seeded in a much looser shape (stringly-typed reason / status,
+// no reviewer); Phase 6 widened it in place — same model name, tighter
+// columns. No data migration needed: nothing populates this table yet.
 model ModerationReport {
-  id          String    @id @default(cuid())
-  reporterId  String
-  targetType  String
-  targetId    String
-  reason      String
-  status      String    @default("pending")
-  resolution  String?
-  createdAt   DateTime  @default(now())
-  resolvedAt  DateTime?
+  id           String           @id @default(cuid())
+  reporterId   String
+  targetType   ReportTargetType
+  targetId     String // stockId / commentId / userId, interpreted per targetType
+  reason       ReportReason
+  // Optional free-text from the reporter. 500 char ceiling enforced at
+  // the route layer; column is plain TEXT so we can revisit the cap
+  // without a schema migration.
+  detail       String?          @db.Text
+  status       ReportStatus     @default(PENDING)
+  // Free-text admin note recorded when the report is resolved. Same
+  // 500-char ceiling at the route layer.
+  resolution   String?          @db.Text
+  // Admin attribution for the resolution. Populated when status leaves
+  // PENDING — never blank for resolved reports.
+  reviewedById String?
+  reviewedAt   DateTime?
+  createdAt    DateTime         @default(now())
 
-  reporter User @relation(fields: [reporterId], references: [id])
+  reporter   User  @relation("ReportsFiled", fields: [reporterId], references: [id])
+  reviewedBy User? @relation("ReportsReviewed", fields: [reviewedById], references: [id])
 
   @@index([status, createdAt])
   @@index([targetType, targetId])
+  @@index([reporterId])
+  @@index([reviewedById])
+}
+
+// Phase 6: per-strike audit row. The currently-active strike count for a
+// user is `count where (expiresAt IS NULL OR expiresAt > now())`. Levels:
+//   1 → warning, expires in 365d
+//   2 → 7-day write-ban, expires in 7d (also sets User.activeBanUntil)
+//   3 → permanent (expiresAt = NULL), also sets User.isBanned + far-future
+//       activeBanUntil for defense-in-depth.
+// `User.strikes` is a denorm cache of this filtered count (see schema
+// note on the User model).
+model UserStrike {
+  id          String    @id @default(cuid())
+  userId      String
+  reason      String    @db.Text
+  // Optional URL or contextual note. Not enforced as a URL — admins may
+  // paste a comment id, a stock id, or a Discord screenshot link.
+  evidence    String?   @db.Text
+  level       Int
+  appliedById String
+  // Null = permanent. Non-null = the moment the ban (Strike 2) lifts or
+  // the warning (Strike 1) ages out of the active count.
+  expiresAt   DateTime?
+  createdAt   DateTime  @default(now())
+
+  user      User @relation("UserStrikes", fields: [userId], references: [id], onDelete: Cascade)
+  appliedBy User @relation("StrikesIssued", fields: [appliedById], references: [id])
+
+  @@index([userId, createdAt])
+  @@index([expiresAt])
 }
 
 model Comment {
-  id        String    @id @default(cuid())
+  id        String            @id @default(cuid())
   stockId   String
-  stock     Stock     @relation(fields: [stockId], references: [id], onDelete: Cascade)
+  stock     Stock             @relation(fields: [stockId], references: [id], onDelete: Cascade)
   userId    String
-  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  body      String    @db.VarChar(240)
-  createdAt DateTime  @default(now())
+  user      User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  body      String            @db.VarChar(240)
+  createdAt DateTime          @default(now())
   deletedAt DateTime?
   // Phase 3.3: one-level reply chain. parentId is null for top-level
   // comments and set to a top-level comment's id for replies. The
   // service rejects parentId pointing at another reply (no nesting).
   parentId  String?
-  parent    Comment?  @relation("CommentReplies", fields: [parentId], references: [id])
-  replies   Comment[] @relation("CommentReplies")
+  parent    Comment?          @relation("CommentReplies", fields: [parentId], references: [id])
+  replies   Comment[]         @relation("CommentReplies")
   reactions CommentReaction[]
 
   @@index([stockId, createdAt])
@@ -336,8 +785,8 @@ model CommentReaction {
   type      ReactionType
   createdAt DateTime     @default(now())
 
-  comment   Comment      @relation(fields: [commentId], references: [id], onDelete: Cascade)
-  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  comment Comment @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   // 1 reaction per user per comment — switching type updates the
   // existing row in place (handled in the reactions service).
@@ -348,7 +797,7 @@ model CommentReaction {
 
 model Notification {
   id           String           @id @default(cuid())
-  userId       String           // recipient
+  userId       String // recipient
   kind         NotificationKind
   // Denormalized payload — survives source-row deletion so the bell
   // history doesn't blank out when comments / users are removed.
@@ -360,11 +809,11 @@ model Notification {
   preview      String?
   reactionType ReactionType?
 
-  readAt       DateTime?
-  emailedAt    DateTime?        // null = not yet included in a digest
-  createdAt    DateTime         @default(now())
+  readAt    DateTime?
+  emailedAt DateTime? // null = not yet included in a digest
+  createdAt DateTime  @default(now())
 
-  user         User             @relation("UserNotifications", fields: [userId], references: [id], onDelete: Cascade)
+  user User @relation("UserNotifications", fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, readAt])
   @@index([userId, createdAt])
@@ -374,8 +823,8 @@ model Notification {
 model ModLog {
   id        String   @id @default(cuid())
   adminId   String
-  action    String   // "delete_comment" | "ban_user_commenting"
-  targetId  String   // commentId or userId
+  action    String // "delete_comment" | "ban_user_commenting"
+  targetId  String // commentId or userId
   reason    String?
   createdAt DateTime @default(now())
 
@@ -498,11 +947,11 @@ model StockLike {
 // the user-facing "views" number is "how many distinct accounts
 // have looked at this", not "how many page loads".
 model StockView {
-  id            String   @id @default(cuid())
-  userId        String
-  stockId       String
-  lastViewedAt  DateTime @default(now())
-  createdAt     DateTime @default(now())
+  id           String   @id @default(cuid())
+  userId       String
+  stockId      String
+  lastViewedAt DateTime @default(now())
+  createdAt    DateTime @default(now())
 
   user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
   stock Stock @relation(fields: [stockId], references: [id], onDelete: Cascade)
@@ -520,40 +969,271 @@ model StockView {
 // other rows — collisions are fine because the position is a
 // psychological number, not a real queue.
 model WaitlistEntry {
-  id              String   @id @default(cuid())
-  email           String   @unique
+  id             String   @id @default(cuid())
+  email          String   @unique
   // 8-char URL-safe code that shows up in /w/[code]. Distinct
   // namespace from User.referralCode — the post-launch in-app
   // referral system uses /r/[code] and pays out money; this one
   // only moves you up the waitlist.
-  referralCode    String   @unique
+  referralCode   String   @unique
   // The OTHER entry's referralCode that brought this person in.
   // Not a foreign key: we want to retain the breadcrumb even if
   // the referrer's row is later deleted for any reason.
-  referredByCode  String?
+  referredByCode String?
   // 0-indexed signup position, captured at insert time. Together
   // with positionBumps it produces the displayed number.
-  joinPosition    Int
+  joinPosition   Int
   // Cumulative bumps from successful referrals. Each successful
   // referral applies BUMP_AMOUNT (default 10) here.
-  positionBumps   Int      @default(0)
+  positionBumps  Int      @default(0)
   // How many of THIS entry's referrals actually completed signup
   // — surfaced in the UI ("3 friends have joined through your
   // link") and used for abuse review.
-  referralCount   Int      @default(0)
+  referralCount  Int      @default(0)
   // Already added to the Resend audience? Set to true once both
   // the audience-add and welcome-email send succeed; the retry
   // job picks up rows that are still false.
-  syncedToResend  Boolean  @default(false)
+  syncedToResend Boolean  @default(false)
   // SHA-256 of (ip + salt). Used to flag self-referral attempts
   // (same IP hash + same referredByCode) for admin review. Never
   // reverses to an IP — if you need IP forensics, ask the proxy.
-  ipHash          String?
-  userAgent       String?
-  createdAt       DateTime @default(now())
+  ipHash         String?
+  userAgent      String?
+  createdAt      DateTime @default(now())
 
   @@index([referralCode])
   @@index([referredByCode])
   @@index([createdAt])
   @@index([syncedToResend])
+}
+
+// Phase 7: VIP subscription mirror. One row per user max — enforced by
+// the @unique on userId. Stripe is source of truth for the lifecycle;
+// webhook handlers UPSERT this row on every relevant event so the
+// hot-path `isVip(userId)` check is a single indexed lookup.
+//
+// `currentPeriodEnd` is the *paid through* date. The webhook keeps it
+// fresh on `invoice.paid`; the `isVip()` helper double-checks it
+// against `now()` as a safety net for webhook lag (a sub that's
+// technically expired but hasn't received the lifecycle event yet
+// reads as not-VIP, never the other way around).
+model Subscription {
+  id                   String             @id @default(cuid())
+  userId               String             @unique
+  stripeSubscriptionId String             @unique
+  stripeCustomerId     String
+  status               SubscriptionStatus
+  plan                 SubscriptionPlan
+  currentPeriodStart   DateTime
+  currentPeriodEnd     DateTime
+  cancelAtPeriodEnd    Boolean            @default(false)
+  canceledAt           DateTime?
+  trialEnd             DateTime?
+  // Idempotency anchor for the yearly +365 cumulativeVipDays grant.
+  // Stores the `current_period_start` of the LAST grant we applied;
+  // the apply-helper does a compare-and-swap against this so the
+  // result-poll endpoint and the webhook can both safely call it
+  // without double-crediting the same period.
+  lastYearlyGrantPeriodStart DateTime?
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([stripeCustomerId])
+  @@index([status])
+}
+
+// Phase 7: one-time purchases (currency packs) and the Checkout-Session
+// row that subscriptions create on signup. `cashGrantedCents` is BigInt
+// because in-game cash uses cents-as-bigint everywhere; `amountCents`
+// is plain Int because USD prices fit comfortably (max pack price is
+// 9999 cents, far inside Int32).
+//
+// Every successful pack purchase writes one Purchase row + the cash
+// grant via `applyBalanceChange()`, atomically. Refunds reverse the
+// cash grant via `applyBalanceChange` with `allowNegative=true` (the
+// user may have spent the cash).
+model Purchase {
+  id                    String            @id @default(cuid())
+  userId                String
+  stripeCheckoutId      String            @unique
+  stripePaymentIntentId String?           @unique
+  amountCents           Int
+  currency              String            @default("usd")
+  status                PurchaseStatus
+  packTier              CurrencyPackTier?
+  cashGrantedCents      BigInt?
+  cosmeticGranted       String?
+  refundedAt            DateTime?
+  refundedAmountCents   Int?
+  refundReason          String?
+  createdAt             DateTime          @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([status])
+}
+
+// Phase 7: idempotency table for Stripe webhooks. Stripe retries
+// guarantee duplicate deliveries; without this row, a retry would
+// double-grant currency. The webhook handler INSERTs after a
+// successful dispatch — duplicate `stripeEventId` collides on the
+// unique index and the second handler short-circuits.
+model ProcessedWebhookEvent {
+  id            String   @id @default(cuid())
+  stripeEventId String   @unique
+  eventType     String
+  processedAt   DateTime @default(now())
+
+  @@index([processedAt])
+}
+
+// Phase 7 follow-on: prestige badges. One row per (user, tier) pair
+// — the unique constraint enforces "at most one row per tier per
+// user." Re-earning is a no-op (the awardBadge service catches the
+// constraint violation and returns false silently); for Mythic
+// specifically, recomputeMythic uses an upsert so a user who lost
+// and regained Mythic clears revokedAt on their existing row
+// instead of inserting a duplicate.
+//
+// `revokedAt` is populated on Mythic transfer (the previous holder's
+// row gets stamped). For Bronze/Silver/Gold/Platinum we never set
+// revokedAt — those tiers persist forever once earned.
+model UserBadge {
+  id        String          @id @default(cuid())
+  userId    String
+  tier      PrestigeTier
+  earnedVia BadgeEarnSource
+  earnedAt  DateTime        @default(now())
+  revokedAt DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, tier])
+  @@index([tier, revokedAt])
+  @@index([userId])
+}
+
+// VIP-only clans. A clan is a private group that owns its own scoped stocks
+// (Stock.clanId = this id). Members are the only accounts that can see /
+// trade clan-scoped stocks; non-members never receive clan stocks in any
+// discovery, search, or leaderboard query.
+//
+// `memberCount` is denormalized for fast top-clans-by-members leaderboards;
+// every join / leave keeps it in sync inside the same transaction. Clans
+// remain VIP-only at every entry point (create, join, create-stock, trade)
+// — gating is enforced in the service layer, never just in the UI.
+model Clan {
+  id          String         @id @default(cuid())
+  // URL slug. Lowercase alphanumeric + hyphens, 3–32 chars. Validated at
+  // the route layer; unique so /clans/[slug] resolves cleanly.
+  slug        String         @unique
+  name        String         @db.VarChar(60)
+  description String?        @db.VarChar(500)
+  // Vercel Blob URL — uploads go through /api/uploads/pending-clan-image,
+  // same MIME / size guard as the existing stock + profile image flows.
+  imageUrl    String?
+  ownerId     String
+  visibility  ClanVisibility @default(PUBLIC)
+  // Denormalized count, updated inside the transaction that mutates
+  // ClanMember rows. Authoritative source is COUNT(ClanMember WHERE clanId).
+  memberCount Int            @default(1)
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+  // Set when the owner disbands the clan. Disbanded clans liquidate every
+  // member's clan-scoped holdings inside one transaction; the row is kept
+  // (not deleted) so historic Trade rows referencing scoped stocks still
+  // resolve their clan context.
+  disbandedAt DateTime?
+
+  owner    User           @relation("ClanOwner", fields: [ownerId], references: [id])
+  members  ClanMember[]
+  invites  ClanInvite[]
+  stocks   Stock[]
+  messages ClanMessage[]
+
+  @@index([visibility])
+  @@index([memberCount(sort: Desc)])
+  @@index([disbandedAt])
+  @@index([ownerId])
+}
+
+model ClanMember {
+  id       String   @id @default(cuid())
+  clanId   String
+  // Unique on userId — enforces "one clan per user". Switching clans
+  // requires deleting this row first (which the leaveClan service does
+  // atomically with the holding-liquidation step).
+  userId   String   @unique
+  role     ClanRole @default(MEMBER)
+  joinedAt DateTime @default(now())
+
+  clan Clan @relation(fields: [clanId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([clanId])
+  @@index([clanId, role])
+}
+
+// Per-clan chat thread. USER messages carry a body the member typed;
+// SYSTEM_* messages are written by the clans service when membership
+// changes — they carry an `actorId` (who acted, when applicable) and
+// optional `subjectId` (who the action was about, e.g. the kicked
+// user). The `body` column is left empty for system rows; the
+// renderer composes the line from `kind` + the two ids.
+//
+// Soft-delete via `deletedAt` mirrors the Comment model — keeps the
+// row for audit / moderation replay while hiding it from the chat.
+model ClanMessage {
+  id        String          @id @default(cuid())
+  clanId    String
+  kind      ClanMessageKind @default(USER)
+  // Author for USER rows. Null for SYSTEM_* rows where the system
+  // is the "speaker"; the human who triggered the event lives in
+  // `actorId` instead so a renamed / banned actor doesn't blank
+  // out the message.
+  userId    String?
+  body      String          @db.VarChar(500)
+  // Set for SYSTEM_KICK to attribute "owner kicked X"; can also be
+  // populated for SYSTEM_LEAVE / JOIN to keep cosmetic data fresh
+  // at render time. Always-null for SYSTEM_DISBAND (the actor is
+  // by definition the owner of the disbanded clan).
+  actorId   String?
+  // The user the action was ABOUT (kick target, join/leave subject).
+  // For USER messages this stays null.
+  subjectId String?
+  createdAt DateTime        @default(now())
+  deletedAt DateTime?
+
+  clan    Clan  @relation(fields: [clanId], references: [id], onDelete: Cascade)
+  author  User? @relation("ClanMessageAuthor", fields: [userId], references: [id], onDelete: SetNull)
+  actor   User? @relation("ClanMessageActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([clanId, createdAt(sort: Desc)])
+  @@index([userId, createdAt(sort: Desc)])
+}
+
+// One row per (clan, invitee) lifecycle event. Service layer enforces
+// "at most one PENDING invite per (clanId, inviteeId)" before insert —
+// declined / revoked rows are kept for audit but never block a fresh
+// invite. ACCEPTED rows are written by respondToInvite right before the
+// joinClan side effect runs in the same transaction.
+model ClanInvite {
+  id          String           @id @default(cuid())
+  clanId      String
+  inviterId   String
+  inviteeId   String
+  status      ClanInviteStatus @default(PENDING)
+  createdAt   DateTime         @default(now())
+  respondedAt DateTime?
+
+  clan    Clan @relation(fields: [clanId], references: [id], onDelete: Cascade)
+  inviter User @relation("ClanInviter", fields: [inviterId], references: [id], onDelete: Cascade)
+  invitee User @relation("ClanInvitee", fields: [inviteeId], references: [id], onDelete: Cascade)
+
+  @@index([inviteeId, status])
+  @@index([clanId, status])
+  @@index([clanId, inviteeId])
 }

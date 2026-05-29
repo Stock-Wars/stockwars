@@ -1,6 +1,9 @@
 'use client';
 
+import { EquippedBadge } from '@/components/badges/EquippedBadge';
+import { StyledUsername } from '@/components/cosmetics/StyledUsername';
 import { ReactionBar } from '@/components/reactions/ReactionBar';
+import { ReportButton } from '@/components/reports/ReportButton';
 import { Button } from '@/components/ui/button';
 import { useStockComments, useStockLive } from '@/hooks/use-stock-live';
 import { useAuthedApi } from '@/lib/use-authed-api';
@@ -15,7 +18,8 @@ import {
   type ReactionType,
   formatPctOfSupply,
 } from '@stockwars/api-client';
-import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 const PAGE_SIZE = 50;
 const COUNTER_VISIBLE_AT = 200;
@@ -39,18 +43,28 @@ export function StockComments({ stockId }: { stockId: string }) {
   const [posting, setPosting] = useState(false);
   const [postError, setPostError] = useState<string | null>(null);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  // Admin flag — gates the moderation controls on each comment row.
+  // Watchers (read-only admins) DO NOT see the Delete / Punishment
+  // affordances because they can't fire the underlying mutations.
+  const [isAdmin, setIsAdmin] = useState(false);
 
   // /api/me — needed for own-comment delete gate AND to seed the
-  // optimistic comment's user.id correctly.
+  // optimistic comment's user.id correctly. Also surfaces the admin
+  // bit so per-row moderation controls render only for real admins.
   useEffect(() => {
     if (!isLoaded || !isSignedIn) return;
     let cancelled = false;
     (async () => {
       try {
         const res = await api.me();
-        if (!cancelled) setCurrentUserId(res.user.id);
+        if (cancelled) return;
+        setCurrentUserId(res.user.id);
+        setIsAdmin(res.user.isAdmin);
       } catch {
-        if (!cancelled) setCurrentUserId(null);
+        if (!cancelled) {
+          setCurrentUserId(null);
+          setIsAdmin(false);
+        }
       }
     })();
     return () => {
@@ -176,7 +190,20 @@ export function StockComments({ stockId }: { stockId: string }) {
       body: trimmed,
       createdAt: new Date().toISOString(),
       parentId: null,
-      user: { id: currentUserId, username: 'you' },
+      // Optimistic comment — cosmetics fall back to defaults; the
+      // real comment from the server carries the full bundle and
+      // replaces this row on resolve.
+      user: {
+        id: currentUserId,
+        username: 'you',
+        vipUsernameColor: null,
+        vipUsernameGlow: false,
+        vipBadgeIds: [],
+        profileImageUrl: null,
+        prestigeBadges: [],
+        equippedBadge: null,
+        effectiveBadge: null,
+      },
       holderInfo: { isHolder: false, ownershipPercent: null },
       replyCount: 0,
       reactions: emptyReactions(),
@@ -211,6 +238,11 @@ export function StockComments({ stockId }: { stockId: string }) {
     },
     [api, comments, stockId],
   );
+  // Admin-initiated delete uses the same endpoint — the API already
+  // allows admins to delete anyone's comment — but keeps its own
+  // handler so the per-row UI can split "you can delete your own"
+  // from "moderation delete" with separate confirmation copy.
+  const handleAdminDelete = handleDelete;
 
   const handleReactionUpdated = useCallback(
     (commentId: string, next: { counts: ReactionCounts; viewerReaction: ReactionType | null }) => {
@@ -244,6 +276,19 @@ export function StockComments({ stockId }: { stockId: string }) {
   }, [api, stockId, nextCursor, loadingMore]);
 
   const composePlaceholder = isSignedIn ? 'Say something' : 'Sign in to chat';
+
+  // Phase 6 follow-up: in-thread search. Filters the loaded comments
+  // (top-level only — replies are searched within the thread expansion
+  // separately) by body or @username. Cheap client-side filter; no
+  // server roundtrip because the chat is already paged in.
+  const [search, setSearch] = useState('');
+  const visibleComments = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (q === '') return comments;
+    return comments.filter(
+      (c) => c.body.toLowerCase().includes(q) || c.user.username.toLowerCase().includes(q),
+    );
+  }, [comments, search]);
 
   return (
     <section className="rounded-2xl border border-border bg-brand-surface p-5">
@@ -281,6 +326,16 @@ export function StockComments({ stockId }: { stockId: string }) {
         {postError ? <p className="mt-2 text-sm text-brand-down">{postError}</p> : null}
       </div>
 
+      {comments.length > 0 ? (
+        <input
+          type="text"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search chat…"
+          className="mb-3 w-full rounded-md border border-border bg-brand-surfaceElev px-3 py-2 font-body text-sm text-brand-textPrimary placeholder:text-brand-textSecondary focus:border-brand-lime focus:outline-none"
+        />
+      ) : null}
+
       <div className="max-h-[800px] overflow-y-auto pr-2 stockwars-scroll">
         {initialLoading ? (
           <CommentSkeletonRows />
@@ -288,18 +343,24 @@ export function StockComments({ stockId }: { stockId: string }) {
           <p className="py-8 text-center text-sm text-brand-textSecondary">
             No chat yet. Be the first.
           </p>
+        ) : visibleComments.length === 0 ? (
+          <p className="py-8 text-center text-sm text-brand-textSecondary">
+            No comments matching &ldquo;{search}&rdquo;.
+          </p>
         ) : (
           // Roomier vertical rhythm so the reaction bar + popover have
           // breathing space between rows.
           <ul className="space-y-5">
-            {comments.map((c) => (
+            {visibleComments.map((c) => (
               <CommentRow
                 key={c.id}
                 comment={c}
                 stockId={stockId}
                 isOwn={c.user.id === currentUserId}
                 currentUserId={currentUserId}
+                viewerIsAdmin={isAdmin}
                 onDelete={handleDelete}
+                onAdminDelete={handleAdminDelete}
                 onReactionUpdated={(next) => handleReactionUpdated(c.id, next)}
                 onReplyAdded={() => handleReplyCountIncrement(c.id)}
               />
@@ -328,7 +389,9 @@ function CommentRow({
   stockId,
   isOwn,
   currentUserId,
+  viewerIsAdmin,
   onDelete,
+  onAdminDelete,
   onReactionUpdated,
   onReplyAdded,
 }: {
@@ -336,7 +399,9 @@ function CommentRow({
   stockId: string;
   isOwn: boolean;
   currentUserId: string | null;
+  viewerIsAdmin: boolean;
   onDelete: (id: string) => void;
+  onAdminDelete: (id: string) => void;
   onReactionUpdated: (next: {
     counts: ReactionCounts;
     viewerReaction: ReactionType | null;
@@ -346,6 +411,8 @@ function CommentRow({
   const isTemp = comment.id.startsWith('temp_');
   const [showReplies, setShowReplies] = useState(false);
   const [showReplyInput, setShowReplyInput] = useState(false);
+  const [punishMenuOpen, setPunishMenuOpen] = useState(false);
+  const [punishKind, setPunishKind] = useState<'strike' | 'ban' | null>(null);
 
   return (
     <li
@@ -354,7 +421,36 @@ function CommentRow({
       }`}
     >
       <div className="mb-1 flex items-center gap-2 font-mono text-xs">
-        <span className="text-brand-textPrimary">@{comment.user.username}</span>
+        {/* Optimistic comment renders username "you" with no real id —
+            don't link until the server response arrives. */}
+        {isTemp ? (
+          <span className="inline-flex items-center gap-1 text-brand-textPrimary">
+            <StyledUsername
+              username={comment.user.username}
+              color={comment.user.vipUsernameColor}
+              profileImageUrl={comment.user.profileImageUrl}
+              glow={comment.user.vipUsernameGlow}
+              mono
+              className="text-brand-textPrimary"
+            />
+            <EquippedBadge tier={comment.user.effectiveBadge} size="small" />
+          </span>
+        ) : (
+          <Link
+            href={`/u/${encodeURIComponent(comment.user.username)}`}
+            className="inline-flex items-center gap-1 text-brand-textPrimary hover:text-brand-lime"
+          >
+            <StyledUsername
+              username={comment.user.username}
+              color={comment.user.vipUsernameColor}
+              profileImageUrl={comment.user.profileImageUrl}
+              glow={comment.user.vipUsernameGlow}
+              mono
+              className="text-brand-textPrimary"
+            />
+            <EquippedBadge tier={comment.user.effectiveBadge} size="small" />
+          </Link>
+        )}
         <HolderBadge holderInfo={comment.holderInfo} />
       </div>
       <p className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words font-body text-sm text-brand-textPrimary">
@@ -390,7 +486,90 @@ function CommentRow({
             delete
           </button>
         ) : null}
+        {/* Phase 6: anyone signed in (and not the comment owner) can
+            report. The button mounts only when there's a viewer id —
+            anonymous browsers see neither. */}
+        {!isOwn && !isTemp && currentUserId ? (
+          <ReportButton
+            variant="inline"
+            targetType="COMMENT"
+            targetId={comment.id}
+            targetLabel={`comment by @${comment.user.username}`}
+          />
+        ) : null}
+
+        {/* Admin moderation row. Two affordances:
+              - Delete: same endpoint the owner uses, but distinct
+                button so the admin path doesn't reuse the "delete
+                your own" label. Doesn't appear on own comments
+                because the own-comment delete above already covers
+                that case.
+              - Punish: opens a tiny menu with Issue strike + Issue
+                ban. Both fire the same modals the user-detail page
+                uses, prefilled with this comment's author. */}
+        {viewerIsAdmin && !isTemp && !isOwn ? (
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                if (window.confirm(`Delete @${comment.user.username}'s comment?`)) {
+                  onAdminDelete(comment.id);
+                }
+              }}
+              className="font-mono text-[10px] uppercase tracking-wider text-brand-down hover:text-brand-textPrimary"
+            >
+              delete
+            </button>
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setPunishMenuOpen((v) => !v)}
+                aria-haspopup="menu"
+                aria-expanded={punishMenuOpen}
+                className="font-mono text-[10px] uppercase tracking-wider text-brand-down hover:text-brand-textPrimary"
+              >
+                punish ▾
+              </button>
+              {punishMenuOpen ? (
+                <div
+                  role="menu"
+                  className="absolute right-0 z-20 mt-1 w-44 overflow-hidden rounded-md border border-border bg-brand-surfaceElev shadow-xl"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setPunishMenuOpen(false);
+                      setPunishKind('strike');
+                    }}
+                    className="block w-full px-3 py-2 text-left font-mono text-[11px] uppercase tracking-wider text-brand-textPrimary hover:bg-brand-surface"
+                  >
+                    Issue strike
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setPunishMenuOpen(false);
+                      setPunishKind('ban');
+                    }}
+                    className="block w-full px-3 py-2 text-left font-mono text-[11px] uppercase tracking-wider text-brand-down hover:bg-brand-surface"
+                  >
+                    Issue ban
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          </>
+        ) : null}
       </div>
+      {punishKind ? (
+        <CommentPunishModal
+          kind={punishKind}
+          comment={comment}
+          onClose={() => setPunishKind(null)}
+        />
+      ) : null}
       {!isTemp ? (
         <ReactionBar
           commentId={comment.id}
@@ -604,7 +783,20 @@ function ReplyThread({
               className="rounded-md border border-border/60 bg-brand-surface px-2.5 py-2"
             >
               <div className="mb-0.5 flex items-center gap-1.5 font-mono text-[11px]">
-                <span className="text-brand-textPrimary">@{r.user.username}</span>
+                <Link
+                  href={`/u/${encodeURIComponent(r.user.username)}`}
+                  className="inline-flex items-center gap-1 text-brand-textPrimary hover:text-brand-lime"
+                >
+                  <StyledUsername
+                    username={r.user.username}
+                    color={r.user.vipUsernameColor}
+                    glow={r.user.vipUsernameGlow}
+                    profileImageUrl={r.user.profileImageUrl}
+                    mono
+                    className="text-brand-textPrimary"
+                  />
+                  <EquippedBadge tier={r.user.effectiveBadge} size="small" />
+                </Link>
                 <HolderBadge holderInfo={r.holderInfo} />
               </div>
               <p className="max-h-32 overflow-y-auto whitespace-pre-wrap break-words font-body text-xs text-brand-textPrimary">
@@ -620,6 +812,16 @@ function ReplyThread({
                   >
                     delete
                   </button>
+                ) : null}
+                {/* Phase 6: report on a reply mirrors the parent comment
+                    case — visible to non-owners with a viewer id. */}
+                {!isOwn && currentUserId ? (
+                  <ReportButton
+                    variant="inline"
+                    targetType="COMMENT"
+                    targetId={r.id}
+                    targetLabel={`reply by @${r.user.username}`}
+                  />
                 ) : null}
               </div>
               <ReactionBar
@@ -682,6 +884,121 @@ function formatRelativeTime(iso: string): string {
   if (diffSec < 86_400) return `${Math.floor(diffSec / 3600)}h ago`;
   if (diffSec < 7 * 86_400) return `${Math.floor(diffSec / 86_400)}d ago`;
   return new Date(iso).toLocaleDateString();
+}
+
+/**
+ * In-comment-thread punishment modal. Reused for both strike + ban
+ * actions — same form shape (reason + optional metadata). Avoids
+ * pulling in the existing StrikeIssueModal because that one needs
+ * the user-detail page's context (current active strike count
+ * stamp) while this surface fires on a raw comment row.
+ */
+function CommentPunishModal({
+  kind,
+  comment,
+  onClose,
+}: {
+  kind: 'strike' | 'ban';
+  comment: CommentDTO;
+  onClose: () => void;
+}) {
+  const api = useAuthedApi();
+  const [reason, setReason] = useState('');
+  const [days, setDays] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit() {
+    const trimmed = reason.trim();
+    if (trimmed.length === 0) {
+      setError('Reason required.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      if (kind === 'strike') {
+        await api.adminIssueStrike(comment.user.id, { reason: trimmed });
+      } else {
+        const n = Number(days.trim());
+        const dayCount = Number.isFinite(n) && n >= 1 && n <= 365 ? Math.floor(n) : null;
+        await api.adminBanUser(comment.user.id, { reason: trimmed, days: dayCount });
+      }
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not apply punishment.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      style={{ backgroundColor: 'rgba(10, 14, 26, 0.7)' }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') onClose();
+      }}
+      role="presentation"
+    >
+      <div className="w-full max-w-md rounded-2xl border border-border bg-brand-surfaceElev p-5 shadow-xl">
+        <h3 className="font-display text-base font-bold text-brand-textPrimary">
+          {kind === 'strike' ? 'Issue strike' : 'Issue ban'} ·{' '}
+          <span className="text-brand-textSecondary">@{comment.user.username}</span>
+        </h3>
+        <p className="mt-1 font-mono text-[10px] uppercase tracking-wider text-brand-textSecondary">
+          Re: comment on this stock
+        </p>
+        <p className="mt-2 max-h-24 overflow-y-auto whitespace-pre-wrap break-words rounded-md border border-border bg-brand-surface p-2 font-body text-xs text-brand-textPrimary">
+          {comment.body}
+        </p>
+
+        <label className="mt-4 block">
+          <span className="font-mono text-[10px] uppercase tracking-wider text-brand-textSecondary">
+            Reason (≤ 500, required)
+          </span>
+          <textarea
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            rows={2}
+            maxLength={500}
+            className="mt-1 block w-full rounded-md border border-border bg-brand-surface p-2 font-body text-sm text-brand-textPrimary"
+          />
+        </label>
+
+        {kind === 'ban' ? (
+          <label className="mt-3 block">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-brand-textSecondary">
+              Ban duration (days, blank = permanent)
+            </span>
+            <input
+              type="number"
+              min={1}
+              max={365}
+              value={days}
+              onChange={(e) => setDays(e.target.value)}
+              placeholder="permanent"
+              className="mt-1 block w-full rounded-md border border-border bg-brand-surface p-2 font-body text-sm text-brand-textPrimary"
+            />
+          </label>
+        ) : null}
+
+        {error ? <p className="mt-3 font-mono text-xs text-brand-down">{error}</p> : null}
+
+        <div className="mt-4 flex justify-end gap-2">
+          <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
+            Cancel
+          </Button>
+          <Button type="button" onClick={submit} disabled={busy}>
+            {busy ? 'Applying…' : kind === 'strike' ? 'Issue strike' : 'Issue ban'}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function friendlyCommentError(err: unknown): string {

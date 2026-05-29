@@ -1,23 +1,15 @@
 import {
   CREATOR_INITIAL_BUYIN_CENTS,
-  CREATOR_MAX_HOLD_PCT,
-  DAILY_EXTRACTION_CAP_CENTS,
   LISTING_THRESHOLD_CENTS,
   REFERRAL_REWARD_CENTS,
   STARTING_BALANCE_CENTS,
   STOCK_CREATION_COST_CENTS,
-  TOTAL_SUPPLY,
 } from '@stockwars/config';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import {
-  CreatorCapExceededError,
-  DailyExtractionExceededError,
-  InsufficientSellableValueError,
-  MinTradeError,
-} from '../../lib/errors.js';
+import { InsufficientSellableValueError, MinTradeError } from '../../lib/errors.js';
 import { prisma } from '../../lib/prisma.js';
 import { createStock } from '../stocks.js';
-import { executeBuy, executeSell } from '../trades.js';
+import { executeBuy, executeSell, flushPendingTradeSideEffects } from '../trades.js';
 import { uniqueReferralCode, uniqueSuffix } from './_helpers.js';
 
 const PREFIX = 'test_trades_';
@@ -48,6 +40,12 @@ function uniqueTicker(): string {
 }
 
 async function cleanup() {
+  // Trades fire side effects (badges, broadcast, analytics) without
+  // awaiting them so the HTTP response can ship sooner. In tests we
+  // have to drain that work before deleting the User/Stock rows it
+  // operates on — otherwise the deferred writes deadlock against the
+  // deleteMany calls below.
+  await flushPendingTradeSideEffects();
   await prisma.priceHistory.deleteMany({
     where: { stock: { creator: { username: { startsWith: PREFIX } } } },
   });
@@ -178,61 +176,6 @@ describe('executeBuy and executeSell', () => {
     expect(fresh.cashBalance).toBeGreaterThanOrEqual(0n);
   });
 
-  it('blocks the creator from holding more than 30% of supply', async () => {
-    const { creator, stock } = await setupCreatorWithStock({
-      startingBalance: STARTING_BALANCE_CENTS * 1000n,
-    });
-    const cap = (TOTAL_SUPPLY * BigInt(Math.round(CREATOR_MAX_HOLD_PCT * 10_000))) / 10_000n;
-    // Try to push holdings over 30% in one shot — pick a cash amount that
-    // grants way more than (cap - existing) shares. $1M is well over.
-    await expect(
-      executeBuy({
-        userId: creator.id,
-        stockId: stock.id,
-        mode: 'cash',
-        amount: 100_000_000n,
-      }),
-    ).rejects.toBeInstanceOf(CreatorCapExceededError);
-
-    const holding = await prisma.holding.findUnique({
-      where: { userId_stockId: { userId: creator.id, stockId: stock.id } },
-    });
-    expect(holding?.shares).toBeLessThanOrEqual(cap);
-  });
-
-  it('enforces the daily extraction cap on the creator', async () => {
-    const { creator, stock } = await setupCreatorWithStock();
-
-    // Cleanest setup: insert a synthetic prior SELL trade row that's already
-    // burned most of the daily cap. Then any meaningful sell-by-the-creator
-    // pushes us past it. Avoids the trap of inflating curve state out of
-    // sync with sharesOut (which would make cashForShares return the
-    // delta-from-the-curve as if it were real money).
-    await prisma.trade.create({
-      data: {
-        userId: creator.id,
-        stockId: stock.id,
-        type: 'SELL',
-        shares: 1n,
-        pricePerShareCents: DAILY_EXTRACTION_CAP_CENTS - 50n,
-        totalCents: DAILY_EXTRACTION_CAP_CENTS - 50n, // sold ~$24,999.50 already
-        feeCents: 0n,
-      },
-    });
-
-    // Now any honest sell that returns more than $0.50 gross should trip the cap.
-    // The creator owns ~16k shares from the buy-in; selling 1000 of them
-    // returns plenty more than $0.50.
-    await expect(
-      executeSell({
-        userId: creator.id,
-        stockId: stock.id,
-        mode: 'shares',
-        amount: 1000n,
-      }),
-    ).rejects.toBeInstanceOf(DailyExtractionExceededError);
-  });
-
   it('graduates to LISTED exactly once when cashIn crosses the threshold', async () => {
     const { creator, stock } = await setupCreatorWithStock({
       startingBalance: STARTING_BALANCE_CENTS * 5000n,
@@ -245,9 +188,8 @@ describe('executeBuy and executeSell', () => {
       where: { id: stock.id },
       data: { cashIn: justUnder, sharesOut: sharesGuess },
     });
-    // Recreate the creator's holding so the curve stays consistent for the
-    // creator-cap check. They already hold the initial buy-in's shares.
-    // (We don't need to mutate it for this test.)
+    // Creator's holding stays as the initial buy-in's shares — we
+    // don't need to mutate it for this test.
 
     const buyer = await makeUser({ balance: STARTING_BALANCE_CENTS * 100n });
     const buy = await executeBuy({

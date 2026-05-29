@@ -23,6 +23,11 @@ export function GET(req: NextRequest, { params }: { params: { code: string } }) 
     .slice(0, 16)
     .toLowerCase();
   const url = new URL('/', req.url);
+  // Phase 6.5: deferred analytics — the route handler can't capture
+  // client-side, so the landing page reads `?wl_landed=<code>` on
+  // mount, fires `waitlist_referral_landed`, and cleans the URL via
+  // `history.replaceState`.
+  if (code) url.searchParams.set('wl_landed', code);
   const res = NextResponse.redirect(url);
   if (code) {
     res.cookies.set(COOKIE_NAME, code, {

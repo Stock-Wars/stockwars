@@ -1,6 +1,7 @@
 import { useAuth, useClerk, useSignUp } from '@clerk/clerk-expo';
 import { useRouter } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { Check, ChevronLeft } from 'lucide-react-native';
+import { useCallback, useEffect, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Platform,
@@ -15,8 +16,9 @@ import { Screen } from '../../src/components/Screen';
 import { TextField } from '../../src/components/TextField';
 import { useApi } from '../../src/lib/api';
 import { clerkErrorMessage } from '../../src/lib/clerk-error';
+import { haptics } from '../../src/lib/haptics';
 import { setPendingGuestMergeToken } from '../../src/lib/pending-guest-merge';
-import { colors, spacing } from '../../src/lib/theme';
+import { colors, radius, spacing } from '../../src/lib/theme';
 
 type Stage = 'form' | 'verify';
 
@@ -55,6 +57,21 @@ export default function SignUpScreen() {
   const [busy, setBusy] = useState(false);
   const [preparing, setPreparing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Per Stock Wars compliance copy ("13+ only · play money only"),
+  // the account itself can't be created without an explicit age
+  // attestation. Stored as local state only — the legal weight is
+  // the user actively ticking the checkbox before the submit
+  // button unlocks; no PII is collected.
+  const [ageConfirmed, setAgeConfirmed] = useState(false);
+
+  // Back returns to the previous screen, falling back to the
+  // splash only when there's no history. See the matching comment
+  // in sign-in.tsx — sign-out happens on form submit, not on
+  // navigation, so the previous screen still has a valid session.
+  const onBack = useCallback(() => {
+    if (router.canGoBack()) router.back();
+    else router.replace('/');
+  }, [router]);
 
   useEffect(() => {
     // Already claimed → no need for this screen.
@@ -129,7 +146,7 @@ export default function SignUpScreen() {
   const submitting = busy || preparing;
 
   return (
-    <Screen edges={['top', 'bottom']}>
+    <Screen edges={['top', 'bottom']} padding={null}>
       <KeyboardAvoidingView
         style={styles.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -137,11 +154,21 @@ export default function SignUpScreen() {
         <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
           {stage === 'form' ? (
             <>
-              <View style={styles.heading}>
-                <Text style={styles.title}>Sign up to save your progress.</Text>
-                <Text style={styles.subtitle}>
-                  Lock in your balance and stocks so you don't lose them when you switch devices.
-                </Text>
+              <View style={styles.headerRow}>
+                <Pressable
+                  onPress={onBack}
+                  hitSlop={10}
+                  style={styles.chromeBtn}
+                  accessibilityLabel="Back"
+                >
+                  <ChevronLeft color={colors.textPrimary} size={22} strokeWidth={2.5} />
+                </Pressable>
+                <View style={styles.heading}>
+                  <Text style={styles.title}>Sign up to save your progress.</Text>
+                  <Text style={styles.subtitle}>
+                    Lock in your balance and stocks so you don't lose them when you switch devices.
+                  </Text>
+                </View>
               </View>
               <View style={styles.form}>
                 <TextField
@@ -177,11 +204,31 @@ export default function SignUpScreen() {
                   editable={!submitting}
                   error={error}
                 />
+                <Pressable
+                  onPress={() => {
+                    haptics.selection();
+                    setAgeConfirmed((v) => !v);
+                  }}
+                  style={styles.ageRow}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: ageConfirmed }}
+                  accessibilityLabel="Confirm you are at least 13 years old"
+                >
+                  <View style={[styles.ageBox, ageConfirmed ? styles.ageBoxActive : null]}>
+                    {ageConfirmed ? (
+                      <Check color={colors.background} size={14} strokeWidth={3} />
+                    ) : null}
+                  </View>
+                  <Text style={styles.ageText}>
+                    I'm 13 or older and understand Stock Wars is a play-money game (no real cash or
+                    securities).
+                  </Text>
+                </Pressable>
                 <Button
                   label="Create account"
                   onPress={handleStartSignUp}
                   loading={submitting}
-                  disabled={!username || !email || !password}
+                  disabled={!username || !email || !password || !ageConfirmed}
                 />
               </View>
               <View style={styles.footer}>
@@ -193,11 +240,21 @@ export default function SignUpScreen() {
             </>
           ) : (
             <>
-              <View style={styles.heading}>
-                <Text style={styles.title}>Check your email.</Text>
-                <Text style={styles.subtitle}>
-                  We sent a 6-digit code to {email}. Enter it below to finish.
-                </Text>
+              <View style={styles.headerRow}>
+                <Pressable
+                  onPress={onBack}
+                  hitSlop={10}
+                  style={styles.chromeBtn}
+                  accessibilityLabel="Back"
+                >
+                  <ChevronLeft color={colors.textPrimary} size={22} strokeWidth={2.5} />
+                </Pressable>
+                <View style={styles.heading}>
+                  <Text style={styles.title}>Check your email.</Text>
+                  <Text style={styles.subtitle}>
+                    We sent a 6-digit code to {email}. Enter it below to finish.
+                  </Text>
+                </View>
               </View>
               <View style={styles.form}>
                 <TextField
@@ -232,8 +289,56 @@ export default function SignUpScreen() {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  scroll: { flexGrow: 1, gap: spacing['2xl'] },
-  heading: { gap: spacing.xs, marginTop: spacing.lg },
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.md,
+  },
+  chromeBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 2,
+  },
+  scroll: {
+    flexGrow: 1,
+    gap: spacing['2xl'],
+    paddingHorizontal: spacing.xl,
+    paddingBottom: spacing.xl,
+  },
+  ageRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.sm,
+    paddingVertical: spacing.xs,
+  },
+  ageBox: {
+    width: 22,
+    height: 22,
+    borderRadius: radius.sm,
+    borderWidth: 1.5,
+    borderColor: colors.border,
+    backgroundColor: colors.surfaceElev,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 2,
+  },
+  ageBoxActive: {
+    backgroundColor: colors.primary,
+    borderColor: colors.primary,
+  },
+  ageText: {
+    flex: 1,
+    color: colors.textPrimary,
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  heading: { flex: 1, minWidth: 0, gap: spacing.xs },
   title: { color: colors.textPrimary, fontSize: 32, fontWeight: '800' },
   subtitle: { color: colors.textSecondary, fontSize: 15, lineHeight: 22 },
   form: { gap: spacing.lg },

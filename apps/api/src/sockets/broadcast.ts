@@ -187,3 +187,19 @@ export function broadcastNotificationNew(
     .to(roomForUser(recipientUserId))
     .emit('notification:new', { notification });
 }
+
+/**
+ * Push a chat message (USER or SYSTEM_*) into the clan room so every
+ * subscribed member's UI updates without polling. Called from the
+ * clan-chat service after a USER post and from the clans service
+ * inside the join/leave/kick/disband transactions.
+ *
+ * Imported indirectly via `ClanMessageDTO` from the chat service to
+ * avoid a circular import between sockets and services. We keep the
+ * payload as `unknown` here and trust the caller.
+ */
+export function broadcastClanMessageNew(clanId: string, message: unknown): void {
+  const io = getIO();
+  if (!io) return;
+  io.of('/clan-chat').to(`clan:${clanId}`).emit('clan-message:new', { message });
+}

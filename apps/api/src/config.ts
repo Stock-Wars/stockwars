@@ -36,6 +36,33 @@ const EnvSchema = z.object({
   // Sender address for waitlist welcome emails. Domain must be
   // verified in Resend before this address can send in production.
   WAITLIST_FROM_EMAIL: z.string().default('Stock Wars <hi@stockwars.app>'),
+
+  // Phase 7 — Stripe. All optional at the API level so the server
+  // still boots in dev without a Stripe configuration. The route
+  // layer + the boot-time assertTestMode() call enforce the actual
+  // safety contract (no live keys without explicit override).
+  STRIPE_SECRET_KEY: z.string().optional(),
+  STRIPE_WEBHOOK_SECRET: z.string().optional(),
+  // String literal "true" to allow live keys. Anything else (incl.
+  // unset / "false" / "1") keeps live mode locked out. Schema
+  // accepts the raw string; assertStripeMode() does the comparison.
+  STRIPE_LIVE_MODE_ENABLED: z.string().optional(),
+  STRIPE_PRICE_VIP_MONTHLY: z.string().optional(),
+  STRIPE_PRICE_VIP_YEARLY: z.string().optional(),
+  // Stripe coupon id for the monthly intro discount. Configure the
+  // coupon Stripe-side with `duration: 'repeating'` and
+  // `duration_in_months` set to VIP_INTRO_MONTHS from
+  // packages/config. When set, the monthly checkout session attaches
+  // it as a discount; when unset, monthly checkout runs at full
+  // price (so a misconfigured env doesn't block sign-ups).
+  STRIPE_COUPON_VIP_INTRO_MONTHLY: z.string().optional(),
+  STRIPE_PRICE_PACK_099: z.string().optional(),
+  STRIPE_PRICE_PACK_199: z.string().optional(),
+  STRIPE_PRICE_PACK_499: z.string().optional(),
+  STRIPE_PRICE_PACK_999: z.string().optional(),
+  STRIPE_PRICE_PACK_1999: z.string().optional(),
+  STRIPE_PRICE_PACK_4999: z.string().optional(),
+  STRIPE_PRICE_PACK_9999: z.string().optional(),
 });
 
 export type Env = z.infer<typeof EnvSchema>;

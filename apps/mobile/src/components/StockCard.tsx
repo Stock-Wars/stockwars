@@ -1,9 +1,9 @@
 import { type DiscoveryItem, formatDollars, formatPrice } from '@stockwars/api-client';
 import { useRouter } from 'expo-router';
 import { Eye, Flame } from 'lucide-react-native';
-import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { withAlpha } from '../lib/colors';
+import { haptics } from '../lib/haptics';
 import { siteOrigin } from '../lib/site-origin';
 import { colors, radius, spacing } from '../lib/theme';
 import { ChangeBadge } from './ChangeBadge';
@@ -18,42 +18,46 @@ type Props = {
 };
 
 /**
- * Native port of apps/web's StockCard. Same information hierarchy:
+ * Mobile port of the web's `StockCard` — visual and structural parity:
+ *   - Neutral surface + border (no per-stock tint on the chrome —
+ *     brand color lives in the StockImage and the optional display-name
+ *     hue, not the card edge).
+ *   - Fixed minimum height (288 px) so a row of cards in the markets
+ *     feed reads as a grid instead of a jagged stack — short cards
+ *     (no badges, no trending, etc.) pad up to match the tallest one.
+ *   - Footer pinned to the bottom via `flex: 1` on the body so price
+ *     + stats float at their natural height and the like / view row
+ *     sits flush with the hairline.
+ *   - Display name at 24 px / bold, sized to mirror the web's `text-2xl`.
  *
- *   Row 1: 56px logo · display name + $ticker / @creator · trending /
- *          listed pills
- *   Row 2: Price (lime mono) · 24h change badge
- *   Row 3: 24h volume · holder count
- *   Row 4 (footer): like icon + count · viewer count
- *
- * No like-toggle action here yet — Phase 2 keeps the card a passive
- * read surface and routes likes to the stock detail screen. Adding
- * a real `LikeButton` is a follow-on once the dedicated like endpoint
- * has the optimistic-state plumbing the web uses.
+ * Layout mirrors `apps/web/src/components/stocks/StockCard.tsx` 1:1:
+ *   row 1: 56 px logo + display name + ticker / @creator meta line
+ *          with badges right-aligned inside the same line.
+ *   row 2: Price (lime mono) + 24 h change.
+ *   row 3: 24 h volume · holders (label/value 2-col grid).
+ *   footer: like + view count, separated from the body by a hairline.
  */
 export function StockCard({ item, onPress }: Props) {
   const router = useRouter();
-  // Local copy of viewerLiked + likeCount so the heart toggles
-  // instantly from the preview without waiting for the parent
-  // Markets list to refetch. The discovery feed re-fetches on
-  // pull-to-refresh which then reconciles with server truth.
-  const [liked, setLiked] = useState(item.viewerLiked);
-  const [likeCount, setLikeCount] = useState(item.likeCount);
-  if (item.viewerLiked !== liked && item.viewerLiked !== undefined) {
-    // Server-side reload landed with a new value — accept it.
-    setLiked(item.viewerLiked);
-    setLikeCount(item.likeCount);
-  }
+  // No local liked/likeCount mirror — the cross-component
+  // like-store (see `lib/like-store.ts` + LikeButton) is the
+  // single source of truth across every mounted heart for this
+  // stock. Holding a mirror here was actively breaking the sync:
+  // a stale `item.viewerLiked` from the discovery cache would
+  // reset the card's state on every re-render, fighting the
+  // store's optimistic update from a like fired on the detail
+  // page.
   const tintedName = stockNameColor({
     customImageUrl: item.customImageUrl,
     customColorPrimary: item.customColorPrimary,
     customColorAccent: item.customColorAccent,
   });
   const shareUrl = `${siteOrigin()}/s/${encodeURIComponent(item.ticker)}`;
+  const hasBadges = item.isTrending || Boolean(item.listedAt);
   return (
     <View style={styles.cardWrap}>
-      {/* Share button is absolutely positioned in the card's
-          top-right so its tap zone is outside the Pressable's. */}
+      {/* Share button sits in its own absolute slot so its tap zone
+          doesn't overlap the card's primary route. */}
       <View style={styles.shareSlot} pointerEvents="box-none">
         <ShareButton
           message={{
@@ -62,12 +66,18 @@ export function StockCard({ item, onPress }: Props) {
               ticker: item.ticker,
               change24hBps: item.change24hBps,
               url: shareUrl,
+              // Passing displayName + price lights up the TikTok
+              // preview modal — without these, the share button
+              // falls back to the bounce-to-web flow on TikTok.
+              displayName: item.displayName,
+              priceCentiCents: item.currentPriceCentiCents,
             },
           }}
         />
       </View>
       <Pressable
         onPress={() => {
+          haptics.light();
           onPress?.();
           router.push(`/s/${encodeURIComponent(item.ticker)}`);
         }}
@@ -99,9 +109,6 @@ export function StockCard({ item, onPress }: Props) {
               <Text
                 style={styles.metaLink}
                 onPress={(e) => {
-                  // Stop the parent card press so tapping the username
-                  // routes to the creator's profile instead of opening
-                  // the stock — mirrors web's nested role="link".
                   e.stopPropagation();
                   router.push(`/u/${encodeURIComponent(item.creatorUsername)}`);
                 }}
@@ -110,22 +117,22 @@ export function StockCard({ item, onPress }: Props) {
               >
                 @{item.creatorUsername}
               </Text>
+              {hasBadges ? (
+                <View style={styles.badgeRow}>
+                  {item.isTrending ? (
+                    <View style={[styles.badge, styles.trending]}>
+                      <Flame size={9} color={colors.primary} strokeWidth={2.25} />
+                      <Text style={[styles.badgeText, { color: colors.primary }]}>Trending</Text>
+                    </View>
+                  ) : null}
+                  {item.listedAt ? (
+                    <View style={[styles.badge, styles.listed]}>
+                      <Text style={[styles.badgeText, { color: colors.goldAccent }]}>Listed</Text>
+                    </View>
+                  ) : null}
+                </View>
+              ) : null}
             </View>
-            {item.isTrending || item.listedAt ? (
-              <View style={styles.badgeRow}>
-                {item.isTrending ? (
-                  <View style={[styles.badge, styles.trending]}>
-                    <Flame size={9} color={colors.primary} strokeWidth={2.25} />
-                    <Text style={[styles.badgeText, { color: colors.primary }]}>Trending</Text>
-                  </View>
-                ) : null}
-                {item.listedAt ? (
-                  <View style={[styles.badge, styles.listed]}>
-                    <Text style={[styles.badgeText, { color: colors.goldAccent }]}>Listed</Text>
-                  </View>
-                ) : null}
-              </View>
-            ) : null}
           </View>
         </View>
 
@@ -144,23 +151,20 @@ export function StockCard({ item, onPress }: Props) {
           </View>
           <View style={styles.statCell}>
             <Text style={styles.dim}>Holders</Text>
-            <Text style={styles.stat}>{item.holders}</Text>
+            <Text style={styles.stat}>{item.holders.toLocaleString('en-US')}</Text>
           </View>
         </View>
 
+        {/* Spacer keeps the footer pinned to the bottom — without
+            this every card has a different overall height because
+            the body content is different lengths. */}
+        <View style={styles.spacer} />
+
         <View style={styles.footer}>
-          <LikeButton
-            stockId={item.stockId}
-            liked={liked}
-            count={likeCount}
-            onUpdated={({ liked: nl, count: nc }) => {
-              setLiked(nl);
-              setLikeCount(nc);
-            }}
-          />
-          <View style={styles.footerLeft}>
+          <LikeButton stockId={item.stockId} liked={item.viewerLiked} count={item.likeCount} />
+          <View style={styles.footerRight}>
             <Eye size={12} color={colors.textSecondary} strokeWidth={2.25} />
-            <Text style={styles.footerText}>{item.viewerCount}</Text>
+            <Text style={styles.footerText}>{item.viewerCount.toLocaleString('en-US')}</Text>
           </View>
         </View>
       </Pressable>
@@ -170,36 +174,70 @@ export function StockCard({ item, onPress }: Props) {
 
 const styles = StyleSheet.create({
   cardWrap: { position: 'relative' },
-  shareSlot: {
-    position: 'absolute',
-    top: 12,
-    right: 12,
-    zIndex: 10,
-  },
+  shareSlot: { position: 'absolute', top: 12, right: 12, zIndex: 10 },
+
   card: {
     backgroundColor: colors.surface,
-    borderRadius: radius.lg,
+    // 20px corner radius reads more "finance app" than the previous
+    // 16px — pairs with the bigger price typography below to give
+    // the card a premium feel instead of a generic web card port.
+    borderRadius: 20,
     borderWidth: 1,
     borderColor: colors.border,
-    padding: spacing.lg,
-    gap: spacing.md,
+    padding: 20,
+    minHeight: 288,
+    // Soft outer shadow on iOS + elevation on Android lifts the card
+    // off the dark background so a feed of them reads as a stack of
+    // physical tiles rather than flat outlines.
+    shadowColor: '#000',
+    shadowOpacity: 0.25,
+    shadowOffset: { width: 0, height: 4 },
+    shadowRadius: 12,
+    elevation: 3,
   },
-  cardPressed: { borderColor: withAlpha(colors.primary, 0.5), transform: [{ scale: 0.99 }] },
+  cardPressed: {
+    borderColor: withAlpha(colors.primary, 0.6),
+    backgroundColor: colors.surfaceElev,
+  },
 
-  headerRow: { flexDirection: 'row', gap: spacing.md, alignItems: 'flex-start' },
-  titleCol: { flex: 1, minWidth: 0, gap: 2 },
-  name: { color: colors.textPrimary, fontSize: 20, fontWeight: '800', lineHeight: 24 },
-  meta: { color: colors.textPrimary, fontSize: 12, fontFamily: 'Menlo' },
-  metaRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4, flexShrink: 1 },
+  headerRow: { flexDirection: 'row', gap: 12, alignItems: 'flex-start', paddingRight: 36 },
+  // Title col reserves vertical breathing room between display name
+  // and meta row so a 2-line stock name doesn't crash into the
+  // ticker/creator line. Matches web's `mt-1`.
+  titleCol: { flex: 1, minWidth: 0 },
+  name: {
+    color: colors.textPrimary,
+    // Mirrors web `text-2xl font-bold leading-tight` exactly:
+    // 24 px / weight 700 / 28 px line height.
+    fontSize: 24,
+    fontWeight: '700',
+    lineHeight: 28,
+  },
+  metaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 6,
+    minHeight: 22,
+  },
+  meta: { color: colors.textSecondary, fontSize: 12, fontFamily: 'Menlo' },
   metaDim: { color: colors.textSecondary, fontFamily: 'Menlo', fontSize: 12 },
-  metaLink: { color: colors.textSecondary, fontWeight: '600', fontSize: 12, flexShrink: 1 },
+  metaLink: {
+    color: colors.textSecondary,
+    fontWeight: '600',
+    fontSize: 12,
+    flexShrink: 1,
+  },
 
-  badgeRow: { flexDirection: 'row', gap: spacing.xs, marginTop: 4 },
+  // `marginLeft: 'auto'` mirrors web's `ml-auto`: badges push to the
+  // right edge of the meta row, sitting inline with the ticker
+  // instead of wrapping to a new line below it.
+  badgeRow: { flexDirection: 'row', gap: 4, marginLeft: 'auto', flexShrink: 0 },
   badge: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: spacing.xs,
+    paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: radius.full,
   },
@@ -221,6 +259,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'flex-end',
+    marginTop: 20,
+    marginBottom: 4,
   },
   dim: {
     fontFamily: 'Menlo',
@@ -231,27 +271,36 @@ const styles = StyleSheet.create({
   },
   price: {
     fontFamily: 'Menlo',
-    fontSize: 20,
+    // 28 px / weight 800 — significantly bigger than web (text-xl =
+    // 20 px) because portrait mobile real estate lets the price
+    // breathe more than a 2-column web grid. Negative letter-spacing
+    // gives a trading-terminal density.
+    fontSize: 28,
     color: colors.primary,
-    fontWeight: '700',
+    fontWeight: '800',
+    marginTop: 4,
+    letterSpacing: -0.5,
+  },
+
+  statsRow: { flexDirection: 'row', gap: spacing.lg, marginTop: spacing.sm },
+  statCell: { flex: 1 },
+  stat: {
+    fontFamily: 'Menlo',
+    fontSize: 13,
+    color: colors.textPrimary,
     marginTop: 2,
   },
 
-  statsRow: { flexDirection: 'row', gap: spacing.lg },
-  statCell: { flex: 1 },
-  stat: { fontFamily: 'Menlo', fontSize: 13, color: colors.textPrimary, marginTop: 2 },
+  spacer: { flex: 1, minHeight: 12 },
 
   footer: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    paddingTop: spacing.md,
+    alignItems: 'center',
+    paddingTop: 12,
     borderTopWidth: 1,
     borderTopColor: withAlpha(colors.border, 0.5),
   },
-  footerLeft: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  footerText: {
-    fontFamily: 'Menlo',
-    fontSize: 11,
-    color: colors.textSecondary,
-  },
+  footerRight: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  footerText: { fontFamily: 'Menlo', fontSize: 11, color: colors.textSecondary },
 });

@@ -9,6 +9,12 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma.js';
 import { weekStart } from '../lib/time-buckets.js';
+import { USER_COSMETICS_SELECT, toUserCosmetics } from '../lib/user-cosmetics.js';
+import { areMutuallyHidden, hiddenUserIds } from '../services/blocks.js';
+import { discoveryFeed } from '../services/discovery.js';
+import { topCreators, topStocks, topTraders } from '../services/leaderboards.js';
+import { getMonthlyStockUsage } from '../services/stocks.js';
+import { isVip } from '../services/vip.js';
 import { type ChartRange, loadPriceHistoryCandles } from './stocks.js';
 
 /**
@@ -24,6 +30,33 @@ import { type ChartRange, loadPriceHistoryCandles } from './stocks.js';
  * leaderboards.
  */
 export async function publicRoutes(app: FastifyInstance): Promise<void> {
+  // Public "top stocks right now" rail — drives the landing page's
+  // featured-stocks grid. Uses the same trending ranking as the
+  // signed-in /api/discovery/feed `trending` filter, but with
+  // `viewerUserId: null` so per-row like state stays neutral and
+  // anonymous browsers can hit it without an auth header.
+  app.get<{ Querystring: { limit?: string } }>(
+    '/api/public/stocks/featured',
+    async (req, reply) => {
+      const FeaturedQuery = z.object({
+        limit: z.coerce.number().int().min(1).max(20).default(10),
+      });
+      const parsed = FeaturedQuery.safeParse(req.query);
+      if (!parsed.success) {
+        reply.code(400).send({ error: 'invalid_query', issues: parsed.error.flatten() });
+        return reply;
+      }
+      const feed = await discoveryFeed({
+        filter: 'trending',
+        limit: parsed.data.limit,
+        cursor: null,
+        q: null,
+        viewerUserId: null,
+      });
+      return { items: feed.items };
+    },
+  );
+
   app.get<{ Params: { username: string } }>('/api/public/users/:username', async (req, reply) => {
     const { username } = req.params;
     const user = await prisma.user.findUnique({
@@ -36,15 +69,28 @@ export async function publicRoutes(app: FastifyInstance): Promise<void> {
         isBanned: true,
         isDeleted: true,
         cashBalance: true,
+        ...USER_COSMETICS_SELECT,
       },
     });
     if (!user || user.isBanned || user.isDeleted) {
       reply.code(404).send({ error: 'not_found' });
       return reply;
     }
+    // Block enforcement — return 404 (not 403) so the blocked party
+    // can't even confirm the profile exists. Either-direction block
+    // hides both sides. The auth middleware sets `req.user` when a
+    // valid session is attached; anonymous viewers fall through.
+    const viewerId = req.user?.id ?? null;
+    if (viewerId && viewerId !== user.id) {
+      const hidden = await areMutuallyHidden(viewerId, user.id);
+      if (hidden) {
+        reply.code(404).send({ error: 'not_found' });
+        return reply;
+      }
+    }
 
     const since = weekStart();
-    const [stocksCreated, tradesMade, holdings, weeklyPnl] = await Promise.all([
+    const [stocksCreated, tradesMade, holdings, weeklyPnl, viewedIsVip] = await Promise.all([
       prisma.stock.count({ where: { creatorId: user.id, status: { not: 'REMOVED' } } }),
       prisma.trade.count({ where: { userId: user.id } }),
       prisma.holding.findMany({
@@ -55,7 +101,9 @@ export async function publicRoutes(app: FastifyInstance): Promise<void> {
         where: { userId: user.id, weekStart: { gte: since } },
         _sum: { amountCents: true },
       }),
+      isVip(user.id),
     ]);
+    const monthlyStocks = await getMonthlyStockUsage(user.id, viewedIsVip);
 
     // Holdings value: curve sell-out (`cashForShares`) per holding,
     // matching the portfolio surface in /api/me/portfolio and the
@@ -73,6 +121,12 @@ export async function publicRoutes(app: FastifyInstance): Promise<void> {
     const netWorthCents = user.cashBalance + holdingsValueCents;
 
     return {
+      // Phase 6: surface the User.id so the profile page's Report button
+      // can target it. Already public via the leaderboards endpoints,
+      // and the username → id mapping isn't a security secret (it's a
+      // fixed cuid mapped to a public username). Required because
+      // `POST /api/reports` keys on User.id, not username.
+      id: user.id,
       username: user.username,
       claimed: user.accountClaimedAt !== null,
       joinedAt: user.createdAt.toISOString(),
@@ -85,6 +139,8 @@ export async function publicRoutes(app: FastifyInstance): Promise<void> {
         netWorthCents: netWorthCents.toString(),
         weeklyRealizedPnlCents: (weeklyPnl._sum.amountCents ?? 0n).toString(),
       },
+      monthlyStocks,
+      ...toUserCosmetics(user),
     };
   });
 
@@ -110,6 +166,9 @@ export async function publicRoutes(app: FastifyInstance): Promise<void> {
         where: {
           creatorId: user.id,
           status: { in: ['ACTIVE', 'LISTED'] },
+          // Public profile lists global stocks only — clan-scoped
+          // stocks stay invisible to non-members.
+          clanId: null,
         },
         orderBy: { lastTradedAt: 'desc' },
         take: 24,
@@ -120,6 +179,9 @@ export async function publicRoutes(app: FastifyInstance): Promise<void> {
           sharesOut: true,
           holderCount: true,
           listedAt: true,
+          customImageUrl: true,
+          customColorPrimary: true,
+          customColorAccent: true,
         },
       });
       return {
@@ -130,6 +192,9 @@ export async function publicRoutes(app: FastifyInstance): Promise<void> {
           marketCapCents: marketCapCents(s.cashIn, s.sharesOut).toString(),
           holderCount: s.holderCount,
           listed: s.listedAt !== null,
+          customImageUrl: s.customImageUrl,
+          customColorPrimary: s.customColorPrimary,
+          customColorAccent: s.customColorAccent,
         })),
       };
     },
@@ -164,7 +229,15 @@ export async function publicRoutes(app: FastifyInstance): Promise<void> {
           shares: true,
           totalCents: true,
           createdAt: true,
-          stock: { select: { ticker: true, displayName: true } },
+          stock: {
+            select: {
+              ticker: true,
+              displayName: true,
+              customImageUrl: true,
+              customColorPrimary: true,
+              customColorAccent: true,
+            },
+          },
         },
       });
       return {
@@ -176,6 +249,9 @@ export async function publicRoutes(app: FastifyInstance): Promise<void> {
           shares: t.shares.toString(),
           totalCents: t.totalCents.toString(),
           createdAt: t.createdAt.toISOString(),
+          customImageUrl: t.stock.customImageUrl,
+          customColorPrimary: t.stock.customColorPrimary,
+          customColorAccent: t.stock.customColorAccent,
         })),
       };
     },
@@ -196,12 +272,25 @@ export async function publicRoutes(app: FastifyInstance): Promise<void> {
         holderCount: true,
         createdAt: true,
         listedAt: true,
+        creatorId: true,
         creator: { select: { username: true, isDeleted: true } },
       },
     });
     if (!stock || stock.status === 'REMOVED') {
       reply.code(404).send({ error: 'not_found' });
       return reply;
+    }
+    // Block enforcement — a viewer who has blocked the creator (or
+    // is blocked by them) gets a 404 on the stock detail. Comments
+    // are filtered separately so even if a stock somehow leaks
+    // through the listing, the comment thread is still scrubbed.
+    const viewerId = req.user?.id ?? null;
+    if (viewerId && viewerId !== stock.creatorId) {
+      const hidden = await areMutuallyHidden(viewerId, stock.creatorId);
+      if (hidden) {
+        reply.code(404).send({ error: 'not_found' });
+        return reply;
+      }
     }
 
     // 24h price change — read the oldest PriceHistory row inside the
@@ -448,6 +537,94 @@ export async function publicRoutes(app: FastifyInstance): Promise<void> {
 
       reply.code(400).send({ error: 'unsupported_category' });
       return reply;
+    },
+  );
+
+  /**
+   * Public clan profile. Mirrors the user public-profile shape — name,
+   * slug, description, image, member count, visibility, createdAt,
+   * stocksCount. Used for SSR metadata + OG / Twitter image generation
+   * on /clans/[slug] so shared links unfurl with a proper card preview.
+   *
+   * Returns 404 for disbanded clans (their share links should die
+   * along with the clan).
+   */
+  app.get<{ Params: { slug: string } }>('/api/public/clans/:slug', async (req, reply) => {
+    const { slug } = req.params;
+    const clan = await prisma.clan.findUnique({
+      where: { slug },
+      select: {
+        id: true,
+        slug: true,
+        name: true,
+        description: true,
+        imageUrl: true,
+        memberCount: true,
+        visibility: true,
+        createdAt: true,
+        disbandedAt: true,
+        _count: { select: { stocks: true } },
+      },
+    });
+    if (!clan || clan.disbandedAt) {
+      reply.code(404).send({ error: 'not_found' });
+      return reply;
+    }
+    return {
+      slug: clan.slug,
+      name: clan.name,
+      description: clan.description,
+      imageUrl: clan.imageUrl,
+      memberCount: clan.memberCount,
+      visibility: clan.visibility,
+      stocksCount: clan._count.stocks,
+      createdAt: clan.createdAt.toISOString(),
+    };
+  });
+
+  /**
+   * Public top-3 leaderboards summary — used by the colocated
+   * `opengraph-image.tsx` so the social card can flex real winners
+   * instead of a static placeholder. Returns a slim shape (rank +
+   * username/ticker + headline metric) for each of the three
+   * categories the in-app /leaderboards page surfaces, so the OG
+   * payload stays light enough to render inside satori's CPU budget.
+   *
+   * Defaults to `weekly` because the OG card frames itself as a
+   * weekly "top of the week" share. `all_time` is callable too in
+   * case we ever want to surface an all-time variant.
+   */
+  app.get<{ Querystring: { period?: 'weekly' | 'all_time' } }>(
+    '/api/public/leaderboards/summary',
+    async (req) => {
+      const period = req.query.period === 'all_time' ? 'all_time' : 'weekly';
+      const [traders, creators, stocks] = await Promise.all([
+        topTraders({ period, limit: 3, offset: 0 }),
+        topCreators({ period, limit: 3, offset: 0 }),
+        topStocks({ period, limit: 3, offset: 0, direction: 'gainers' }),
+      ]);
+      return {
+        period,
+        traders: traders.map((r) => ({
+          rank: r.rank,
+          username: r.username,
+          netWorthCents: r.netWorthCents,
+          weekGainCents: r.weekGainCents,
+        })),
+        creators: creators.map((r) => ({
+          rank: r.rank,
+          username: r.username,
+          cashInCents: r.cashInCents,
+          stocksCount: r.stocksCount,
+          topTicker: r.topStock?.ticker ?? null,
+        })),
+        stocks: stocks.map((r) => ({
+          rank: r.rank,
+          ticker: r.ticker,
+          displayName: r.displayName,
+          gainBps: r.gainBps,
+        })),
+      };
     },
   );
 }

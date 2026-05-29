@@ -15,7 +15,6 @@ import { useApi } from '../../src/lib/api';
 import { withAlpha } from '../../src/lib/colors';
 import { apiBaseUrl } from '../../src/lib/env';
 import { colors, radius, spacing } from '../../src/lib/theme';
-import { useDeferredLoading } from '../../src/lib/use-deferred-loading';
 import { useSafeBack } from '../../src/lib/use-safe-back';
 
 type LoadState =
@@ -58,9 +57,8 @@ export default function ReferScreen() {
     void reload();
   }, [reload]);
 
-  const showLoader = useDeferredLoading(state.kind === 'loading');
   if (state.kind === 'loading') {
-    return showLoader ? <OrbitLoaderScreen /> : null;
+    return <OrbitLoaderScreen />;
   }
 
   if (state.kind === 'error') {

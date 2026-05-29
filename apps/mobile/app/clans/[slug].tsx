@@ -5,12 +5,13 @@ import { useCallback, useEffect, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Avatar } from '../../src/components/Avatar';
+import { ClanAvatar } from '../../src/components/ClanAvatar';
 import { OrbitLoaderScreen } from '../../src/components/OrbitLoader';
 import { StockCard } from '../../src/components/StockCard';
+import { StyledUsername } from '../../src/components/StyledUsername';
 import { useApi } from '../../src/lib/api';
 import { withAlpha } from '../../src/lib/colors';
 import { colors, radius, spacing } from '../../src/lib/theme';
-import { useDeferredLoading } from '../../src/lib/use-deferred-loading';
 import { useSafeBack } from '../../src/lib/use-safe-back';
 
 type State =
@@ -66,8 +67,6 @@ export default function ClanDetailScreen() {
     void load();
   }, [load]);
 
-  const showLoader = useDeferredLoading(state.kind === 'loading');
-
   async function handleJoin() {
     if (state.kind !== 'ready') return;
     setBusy(true);
@@ -108,7 +107,7 @@ export default function ClanDetailScreen() {
   }
 
   if (state.kind === 'loading') {
-    return showLoader ? <OrbitLoaderScreen /> : null;
+    return <OrbitLoaderScreen />;
   }
 
   if (state.kind === 'not_found' || state.kind === 'error') {
@@ -133,13 +132,17 @@ export default function ClanDetailScreen() {
       <TopChrome onBack={onBack} title={clan.name} />
       <ScrollView contentContainerStyle={styles.scroll}>
         <View style={styles.hero}>
-          <View style={styles.heroIcon}>
-            {clan.visibility === 'INVITE_ONLY' ? (
-              <Lock color={colors.background} size={22} strokeWidth={2.5} />
-            ) : (
-              <Users color={colors.background} size={22} strokeWidth={2.5} />
-            )}
-          </View>
+          {clan.imageUrl ? (
+            <ClanAvatar imageUrl={clan.imageUrl} name={clan.name} size={72} />
+          ) : (
+            <View style={styles.heroIcon}>
+              {clan.visibility === 'INVITE_ONLY' ? (
+                <Lock color={colors.background} size={22} strokeWidth={2.5} />
+              ) : (
+                <Users color={colors.background} size={22} strokeWidth={2.5} />
+              )}
+            </View>
+          )}
           <Text style={styles.heroName}>{clan.name}</Text>
           {clan.description ? <Text style={styles.heroDesc}>{clan.description}</Text> : null}
           <Text style={styles.heroMeta}>
@@ -206,9 +209,12 @@ export default function ClanDetailScreen() {
               >
                 <Avatar username={m.username} imageUrl={m.profileImageUrl} size={32} bare />
                 <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text style={styles.memberName} numberOfLines={1}>
-                    @{m.username}
-                  </Text>
+                  <StyledUsername
+                    username={m.username}
+                    cosmetics={m}
+                    style={styles.memberName}
+                    numberOfLines={1}
+                  />
                   <Text style={styles.memberSub}>{m.role.toLowerCase()}</Text>
                 </View>
               </View>

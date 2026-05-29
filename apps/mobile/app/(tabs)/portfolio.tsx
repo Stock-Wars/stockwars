@@ -2,13 +2,13 @@ import { type PortfolioResponse, formatDollars, formatPrice } from '@stockwars/a
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { DailyRewardCard } from '../../src/components/DailyRewardCard';
 import { Header } from '../../src/components/Header';
 import { OrbitLoaderScreen } from '../../src/components/OrbitLoader';
 import { StockImage } from '../../src/components/StockImage';
 import { withAlpha } from '../../src/lib/colors';
 import { useSession } from '../../src/lib/session';
 import { colors, radius, spacing } from '../../src/lib/theme';
-import { useDeferredLoading } from '../../src/lib/use-deferred-loading';
 import { usePortfolio } from '../../src/lib/use-portfolio';
 
 /**
@@ -33,9 +33,8 @@ export default function PortfolioTab() {
     }
   }
 
-  const showLoader = useDeferredLoading(state.kind === 'loading');
   if (state.kind === 'loading') {
-    return showLoader ? <OrbitLoaderScreen /> : null;
+    return <OrbitLoaderScreen />;
   }
   if (state.kind === 'error') {
     return (
@@ -62,6 +61,18 @@ export default function PortfolioTab() {
           <View>
             <Text style={styles.h1}>Your portfolio</Text>
             <NetWorthCard portfolio={portfolio} />
+            {session.state.kind === 'ready' ? (
+              <View style={styles.dailyWrap}>
+                <DailyRewardCard
+                  initialStreakDays={session.state.user.streakDays}
+                  initialLastClaimAt={session.state.user.lastDailyClaimAt}
+                  onClaimed={() => {
+                    void refresh();
+                    void session.reload();
+                  }}
+                />
+              </View>
+            ) : null}
             <View style={styles.holdingsHeader}>
               <Text style={styles.holdingsTitle}>Your holdings</Text>
               <Text style={styles.holdingsCount}>
@@ -220,6 +231,7 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
   heroBreakdown: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 2 },
+  dailyWrap: { marginBottom: spacing.xl },
   breakdownText: {
     fontFamily: 'Menlo',
     fontSize: 12,

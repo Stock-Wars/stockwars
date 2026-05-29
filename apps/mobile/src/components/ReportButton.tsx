@@ -15,7 +15,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useApi } from '../lib/api';
 import { withAlpha } from '../lib/colors';
 import { colors, radius, spacing } from '../lib/theme';
-import { OrbitLoaderMini } from './OrbitLoader';
+import { StockWarsDots } from './StockWarsDots';
 
 type Props = {
   targetType: ReportTargetType;
@@ -204,7 +204,11 @@ export function ReportButton({ targetType, targetId, targetLabel, variant = 'chi
                 pressed ? styles.submitBtnPressed : null,
               ]}
             >
-              {busy ? <OrbitLoaderMini /> : <Text style={styles.submitBtnText}>Submit report</Text>}
+              {busy ? (
+                <StockWarsDots size="md" tone="onLime" />
+              ) : (
+                <Text style={styles.submitBtnText}>Submit report</Text>
+              )}
             </Pressable>
           </Pressable>
         </Pressable>
@@ -246,6 +250,9 @@ const styles = StyleSheet.create({
     paddingTop: 8,
     paddingHorizontal: spacing.lg,
     gap: spacing.md,
+    width: '100%',
+    maxWidth: 560,
+    alignSelf: 'center',
   },
   dragHandle: {
     width: 40,

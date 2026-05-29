@@ -1,6 +1,8 @@
 'use client';
 
+import { TRANSITIONS } from '@/lib/motion';
 import { useAuthedApi } from '@/lib/use-authed-api';
+import { AnimatePresence, motion } from 'framer-motion';
 import { Heart } from 'lucide-react';
 import { useCallback, useState } from 'react';
 
@@ -58,10 +60,12 @@ export function LikeButton({
   const iconPx = size === 'md' ? 18 : 14;
   const textCls = size === 'md' ? 'font-mono text-sm' : 'font-mono text-[11px]';
   return (
-    <button
+    <motion.button
       type="button"
       onClick={onClick}
       disabled={pending}
+      whileTap={{ scale: 0.9 }}
+      transition={TRANSITIONS.tap}
       aria-pressed={liked}
       aria-label={liked ? 'Unlike stock' : 'Like stock'}
       className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 transition-colors disabled:opacity-50 ${
@@ -70,8 +74,40 @@ export function LikeButton({
           : 'border-border bg-brand-surfaceElev text-brand-textSecondary hover:border-brand-down/40 hover:text-brand-down'
       }`}
     >
-      <Heart size={iconPx} strokeWidth={2.25} className={liked ? 'fill-brand-down' : ''} />
-      <span className={textCls}>{count}</span>
-    </button>
+      {/* Two hearts cross-faded on `liked` so we can run a one-shot
+          burst animation on the filled state without the icon
+          jumping when liked flips. The hollow heart stays static. */}
+      <span
+        className="relative inline-flex h-[14px] w-[14px] items-center justify-center"
+        style={{ height: iconPx, width: iconPx }}
+      >
+        <Heart size={iconPx} strokeWidth={2.25} className="absolute inset-0" />
+        <AnimatePresence>
+          {liked ? (
+            <motion.span
+              key="filled"
+              initial={{ scale: 0.5, opacity: 0 }}
+              animate={{ scale: [0.5, 1.25, 1], opacity: 1 }}
+              exit={{ scale: 0.6, opacity: 0 }}
+              transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
+              className="absolute inset-0"
+            >
+              <Heart size={iconPx} strokeWidth={2.25} className="fill-brand-down" />
+            </motion.span>
+          ) : null}
+        </AnimatePresence>
+      </span>
+      {/* Count flips with a slide-up so a like (or someone else's
+          like via a live update) gets a small visual nod. */}
+      <motion.span
+        key={count}
+        initial={{ y: 6, opacity: 0 }}
+        animate={{ y: 0, opacity: 1 }}
+        transition={TRANSITIONS.tap}
+        className={textCls}
+      >
+        {count}
+      </motion.span>
+    </motion.button>
   );
 }

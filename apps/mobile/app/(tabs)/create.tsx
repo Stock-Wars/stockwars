@@ -1,6 +1,7 @@
 import { ApiError, formatDollars } from '@stockwars/api-client';
 import { STOCK_CREATION_COST_CENTS } from '@stockwars/config';
 import { useRouter } from 'expo-router';
+import { Users } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
 import {
   KeyboardAvoidingView,
@@ -12,11 +13,13 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { ContactPickerSheet } from '../../src/components/ContactPickerSheet';
 import { Header } from '../../src/components/Header';
-import { OrbitLoaderMini } from '../../src/components/OrbitLoader';
 import { StockImage } from '../../src/components/StockImage';
+import { StockWarsDots } from '../../src/components/StockWarsDots';
 import { useApi } from '../../src/lib/api';
 import { withAlpha } from '../../src/lib/colors';
+import { haptics } from '../../src/lib/haptics';
 import { useSession } from '../../src/lib/session';
 import { colors, radius, spacing } from '../../src/lib/theme';
 
@@ -44,6 +47,7 @@ export default function CreateTab() {
   const [description, setDescription] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [contactPickerOpen, setContactPickerOpen] = useState(false);
 
   const tickerNormalized = ticker.toUpperCase().replace(/[^A-Z0-9]/g, '');
   const tickerOk = TICKER_REGEX.test(tickerNormalized);
@@ -128,6 +132,25 @@ export default function CreateTab() {
               autoCapitalize="words"
               autoCorrect={false}
             />
+            {/* One-tap "use a name from my address book" shortcut.
+                The button doesn't pre-load anything until the sheet
+                opens — contacts permission isn't requested until
+                the user actually taps. */}
+            <Pressable
+              onPress={() => {
+                haptics.light();
+                setContactPickerOpen(true);
+              }}
+              style={({ pressed }) => [
+                styles.contactBtn,
+                pressed ? styles.contactBtnPressed : null,
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel="Pick a name from your contacts"
+            >
+              <Users color={colors.primary} size={14} strokeWidth={2.25} />
+              <Text style={styles.contactBtnText}>Suggest from contacts</Text>
+            </Pressable>
           </Field>
 
           <Field
@@ -181,7 +204,11 @@ export default function CreateTab() {
               pressed && ready ? styles.ctaPressed : null,
             ]}
           >
-            {busy ? <OrbitLoaderMini /> : <Text style={styles.ctaText}>Create stock — {fee}</Text>}
+            {busy ? (
+              <StockWarsDots size="md" />
+            ) : (
+              <Text style={styles.ctaText}>Create stock — {fee}</Text>
+            )}
           </Pressable>
 
           {error ? <Text style={styles.error}>{error}</Text> : null}
@@ -192,6 +219,11 @@ export default function CreateTab() {
           </Text>
         </ScrollView>
       </KeyboardAvoidingView>
+      <ContactPickerSheet
+        visible={contactPickerOpen}
+        onClose={() => setContactPickerOpen(false)}
+        onPick={(name) => setDisplayName(name.slice(0, 50))}
+      />
     </View>
   );
 }
@@ -273,6 +305,33 @@ const styles = StyleSheet.create({
   },
   inputMono: { fontFamily: 'Menlo', textTransform: 'uppercase' },
   inputMulti: { minHeight: 80, paddingTop: spacing.sm, textAlignVertical: 'top' },
+
+  // Lime-tinted pill under the stock-name field that opens the
+  // contact picker sheet. Small affordance — primary action is
+  // still typing a name; this is the shortcut for "make a stock
+  // of a friend".
+  contactBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 6,
+    marginTop: spacing.xs,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 6,
+    borderRadius: radius.full,
+    backgroundColor: withAlpha(colors.primary, 0.1),
+    borderWidth: 1,
+    borderColor: withAlpha(colors.primary, 0.4),
+  },
+  contactBtnPressed: { backgroundColor: withAlpha(colors.primary, 0.18) },
+  contactBtnText: {
+    fontFamily: 'Menlo',
+    fontSize: 11,
+    color: colors.primary,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+    textTransform: 'uppercase',
+  },
 
   feeBlock: {
     backgroundColor: colors.surface,

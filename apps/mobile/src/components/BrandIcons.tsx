@@ -80,6 +80,42 @@ export function TelegramIcon({ size = 22, color = '#FFFFFF' }: IconProps) {
   );
 }
 
+/** Instagram: square camera glyph. */
+export function InstagramIcon({ size = 22, color = '#FFFFFF' }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24">
+      <Path
+        d="M7 2h10a5 5 0 0 1 5 5v10a5 5 0 0 1-5 5H7a5 5 0 0 1-5-5V7a5 5 0 0 1 5-5zm0 2a3 3 0 0 0-3 3v10a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3V7a3 3 0 0 0-3-3H7zm5 3.25a4.75 4.75 0 1 1 0 9.5 4.75 4.75 0 0 1 0-9.5zm0 2a2.75 2.75 0 1 0 0 5.5 2.75 2.75 0 0 0 0-5.5zm5.5-2.875a1.125 1.125 0 1 1 0 2.25 1.125 1.125 0 0 1 0-2.25z"
+        fill={color}
+      />
+    </Svg>
+  );
+}
+
+/** Snapchat: stylized ghost. */
+export function SnapchatIcon({ size = 22, color = '#FFFFFF' }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24">
+      <Path
+        d="M12 2.25c3.42 0 5.45 2.51 5.45 5.42 0 1.5-.04 2.65-.06 3.27.27.13.6.22.94.22.5 0 1-.16 1.34-.34.13-.07.26-.1.4-.1.32 0 .63.18.71.5.13.5-.27.85-.83 1.11-.65.3-1.16.46-1.16.85 0 .68 2.18 1.39 3.06 1.39.34 0 .53.27.53.55 0 .67-1.46 1.32-3.5 1.62-.06.08-.15.46-.24.83-.07.27-.27.4-.55.4-.13 0-.3-.04-.5-.09-.4-.1-.79-.18-1.34-.18-.66 0-1.1.08-1.5.34-.81.55-1.62 1.4-3.25 1.4s-2.43-.85-3.25-1.4c-.4-.26-.84-.34-1.5-.34-.55 0-.94.07-1.34.18-.2.05-.37.09-.5.09-.28 0-.48-.13-.55-.4-.09-.37-.18-.75-.24-.83-2.04-.3-3.5-.95-3.5-1.62 0-.28.19-.55.53-.55.88 0 3.06-.71 3.06-1.39 0-.39-.51-.55-1.16-.85-.56-.26-.96-.6-.83-1.11.08-.32.39-.5.71-.5.14 0 .27.03.4.1.34.18.84.34 1.34.34.34 0 .67-.09.94-.22-.02-.62-.06-1.77-.06-3.27 0-2.91 2.03-5.42 5.45-5.42z"
+        fill={color}
+      />
+    </Svg>
+  );
+}
+
+/** TikTok: musical-note-like glyph. */
+export function TikTokIcon({ size = 22, color = '#FFFFFF' }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24">
+      <Path
+        d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64 2.93 2.93 0 0 1 .88.13V9.4a6.84 6.84 0 0 0-1-.05A6.33 6.33 0 0 0 5.8 20.1a6.34 6.34 0 0 0 10.86-4.43V8.84a8.16 8.16 0 0 0 4.77 1.52V6.91a4.85 4.85 0 0 1-1.84-.22z"
+        fill={color}
+      />
+    </Svg>
+  );
+}
+
 /** Three-dots "More" — replaces the lucide MoreHorizontal so the
  *  fallback target matches the others' visual weight. */
 export function MoreDotsIcon({ size = 22, color = '#FFFFFF' }: IconProps) {

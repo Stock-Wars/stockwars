@@ -1,4 +1,5 @@
 import type {
+  ClanLeaderboardRow,
   CreatorRow,
   LeaderboardPeriod,
   StockLeaderboardRow,
@@ -9,13 +10,16 @@ import { useApi } from './api';
 
 const PAGE_SIZE = 50;
 
-export type LeaderboardTab = 'traders' | 'creators' | 'stocks';
+export type LeaderboardTab = 'traders' | 'creators' | 'stocks' | 'clans';
+export type ClanSort = 'networth' | 'members';
 
 type RowOf<T extends LeaderboardTab> = T extends 'traders'
   ? TraderRow
   : T extends 'creators'
     ? CreatorRow
-    : StockLeaderboardRow;
+    : T extends 'stocks'
+      ? StockLeaderboardRow
+      : ClanLeaderboardRow;
 
 type State<T extends LeaderboardTab> = {
   rows: RowOf<T>[];
@@ -34,7 +38,11 @@ type State<T extends LeaderboardTab> = {
  * Clan board is intentionally skipped — Clans live behind a VIP
  * feature flag and the mobile app doesn't expose Clans yet.
  */
-export function useLeaderboard<T extends LeaderboardTab>(tab: T, period: LeaderboardPeriod) {
+export function useLeaderboard<T extends LeaderboardTab>(
+  tab: T,
+  period: LeaderboardPeriod,
+  clanSort: ClanSort = 'networth',
+) {
   const api = useApi();
   const [state, setState] = useState<State<T>>({
     rows: [] as RowOf<T>[],
@@ -55,14 +63,22 @@ export function useLeaderboard<T extends LeaderboardTab>(tab: T, period: Leaderb
           const res = await api.leaderboardCreators({ period, limit: PAGE_SIZE, offset });
           return res.rows as RowOf<T>[];
         }
-        const res = await api.leaderboardStocks({ period, limit: PAGE_SIZE, offset });
+        if (tab === 'stocks') {
+          const res = await api.leaderboardStocks({ period, limit: PAGE_SIZE, offset });
+          return res.rows as RowOf<T>[];
+        }
+        // 'clans' — server doesn't take a period filter (clan board
+        // is global / all-time), so we ignore `period` here. The
+        // sort is settable: networth ranks by total holdings,
+        // members ranks by headcount.
+        const res = await api.leaderboardClans({ sort: clanSort, limit: PAGE_SIZE, offset });
         return res.rows as RowOf<T>[];
       } catch (err) {
         console.warn('[stockwars] leaderboard fetch failed', err);
         return null;
       }
     },
-    [api, tab, period],
+    [api, tab, period, clanSort],
   );
 
   const reload = useCallback(

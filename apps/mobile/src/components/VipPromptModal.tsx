@@ -24,8 +24,8 @@ import { useApi } from '../lib/api';
 import { withAlpha } from '../lib/colors';
 import { useSession } from '../lib/session';
 import { colors, radius, spacing } from '../lib/theme';
-import { useInAppCheckout } from '../lib/use-in-app-checkout';
-import { OrbitLoaderMini } from './OrbitLoader';
+import { useNativeCheckout } from '../lib/use-native-checkout';
+import { StockWarsDots } from './StockWarsDots';
 
 type Feature = {
   icon: LucideIcon;
@@ -95,32 +95,30 @@ export function VipPromptModal({ visible, onClose }: Props) {
   const api = useApi();
   const session = useSession();
   const [busy, setBusy] = useState<'monthly' | 'yearly' | null>(null);
-  // In-app WebView checkout: Stripe lives inside this modal, not in
-  // Safari. Success URL is intercepted so the user never sees the
-  // stockwars.app landing.
-  const checkout = useInAppCheckout(api);
+  // Native Stripe PaymentSheet — Apple Pay / Google Pay / card entry
+  // hosted by the OS. No WebView, no redirect-back-to-app dance.
+  const checkout = useNativeCheckout(api);
 
   async function start(plan: 'monthly' | 'yearly') {
     if (busy) return;
     setBusy(plan);
-    try {
-      const { url } = await api.startVipCheckout(plan);
-      const result = await checkout.start({ mode: 'vip', url });
-      await session.reload();
-      if (result === 'vip-active') {
-        onClose();
-        Alert.alert('VIP active!', 'Clans, custom stocks, 1% fees — all unlocked.');
-      } else if (result === 'timed-out') {
-        Alert.alert(
-          'Still processing',
-          'Stripe is taking a beat. Your VIP activates as soon as the webhook lands.',
-        );
-      }
-    } catch (err) {
-      console.error('[stockwars] vip checkout failed', err);
-      Alert.alert('Could not start checkout', 'Try again in a moment.');
-    } finally {
-      setBusy(null);
+    const result = await checkout.start({ kind: 'vip', plan });
+    if (result.kind === 'completed') {
+      session.patchOptimistic({ isVip: true });
+    }
+    void session.reload();
+    setBusy(null);
+    if (result.kind === 'completed') {
+      onClose();
+      Alert.alert('VIP active!', 'Clans, custom stocks, 1% fees — all unlocked.');
+    } else if (result.kind === 'already-vip') {
+      onClose();
+      Alert.alert(
+        "You're already VIP",
+        'Your subscription is still active. Manage it from Settings → Billing.',
+      );
+    } else if (result.kind === 'failed') {
+      Alert.alert('Payment failed', result.message);
     }
   }
 
@@ -199,7 +197,7 @@ export function VipPromptModal({ visible, onClose }: Props) {
               ]}
             >
               {busy === 'monthly' ? (
-                <OrbitLoaderMini />
+                <StockWarsDots size="md" tone="onLime" />
               ) : (
                 <Text style={styles.ctaPrimaryText}>
                   ${VIP_INTRO_PRICE_USD_MONTHLY.toFixed(2)}/mo
@@ -217,7 +215,7 @@ export function VipPromptModal({ visible, onClose }: Props) {
               ]}
             >
               {busy === 'yearly' ? (
-                <OrbitLoaderMini />
+                <StockWarsDots size="md" />
               ) : (
                 <Text style={styles.ctaSecondaryText}>${VIP_PRICE_USD_ANNUAL.toFixed(2)}/yr</Text>
               )}

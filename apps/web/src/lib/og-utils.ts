@@ -60,6 +60,15 @@ export const OG_WIDTH = 1200;
 export const OG_HEIGHT = 630;
 
 /**
+ * 9:16 portrait dimensions for the social-share asset. TikTok, IG
+ * Stories, IG Reels, and Snap Stories all expect 1080×1920. The
+ * mobile share flow requests this format when the target is one of
+ * those platforms so the asset doesn't show up letterboxed.
+ */
+export const OG_VERTICAL_WIDTH = 1080;
+export const OG_VERTICAL_HEIGHT = 1920;
+
+/**
  * Cache headers for OG responses.
  *
  * Aggressive `no-store, no-cache` because user-visible reports

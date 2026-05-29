@@ -23,10 +23,11 @@ import {
 } from 'react-native';
 import { FilterChip } from '../../src/components/FilterChip';
 import { Header } from '../../src/components/Header';
-import { OrbitLoaderMini, OrbitLoaderScreen } from '../../src/components/OrbitLoader';
+import { OrbitLoaderScreen } from '../../src/components/OrbitLoader';
 import { StockCard } from '../../src/components/StockCard';
+import { StockWarsDots } from '../../src/components/StockWarsDots';
 import { colors, radius, spacing } from '../../src/lib/theme';
-import { useDeferredLoading } from '../../src/lib/use-deferred-loading';
+import { useBreakpoint } from '../../src/lib/use-breakpoint';
 import { useDiscoveryFeed } from '../../src/lib/use-discovery-feed';
 
 const CHIPS: Array<{ key: DiscoveryFilter; label: string; icon: LucideIcon }> = [
@@ -55,6 +56,7 @@ const CHIPS: Array<{ key: DiscoveryFilter; label: string; icon: LucideIcon }> = 
  */
 export default function MarketsTab() {
   const router = useRouter();
+  const { gridColumns, isPhone } = useBreakpoint();
   const [filter, setFilter] = useState<DiscoveryFilter>('trending');
   const [searchInput, setSearchInput] = useState('');
   const [debouncedQ, setDebouncedQ] = useState('');
@@ -76,9 +78,8 @@ export default function MarketsTab() {
   // doesn't flash a loader at all. During that pre-show window we
   // return null so the page doesn't glitch with empty chrome.
   const initialLoading = state.loading && state.items.length === 0;
-  const showInitialLoader = useDeferredLoading(initialLoading);
   if (initialLoading) {
-    return showInitialLoader ? <OrbitLoaderScreen /> : null;
+    return <OrbitLoaderScreen />;
   }
 
   const listHeader = useMemo(
@@ -142,7 +143,17 @@ export default function MarketsTab() {
       <FlatList
         data={state.items}
         keyExtractor={(item) => item.stockId}
-        renderItem={({ item }) => <StockCard item={item} />}
+        // `numColumns` requires a remount when it changes, so we
+        // key the list on the column count. The grid wrapper styling
+        // adds horizontal gap between cells inside the row.
+        key={`cols-${gridColumns}`}
+        numColumns={gridColumns}
+        columnWrapperStyle={isPhone ? undefined : styles.columnWrapper}
+        renderItem={({ item }) => (
+          <View style={isPhone ? undefined : styles.cell}>
+            <StockCard item={item} />
+          </View>
+        )}
         ItemSeparatorComponent={() => <View style={{ height: spacing.md }} />}
         ListHeaderComponent={listHeader}
         contentContainerStyle={styles.listContent}
@@ -181,7 +192,7 @@ export default function MarketsTab() {
         ListFooterComponent={
           state.loadingMore ? (
             <View style={styles.footerLoader}>
-              <OrbitLoaderMini />
+              <StockWarsDots size="md" />
             </View>
           ) : null
         }
@@ -198,6 +209,10 @@ const styles = StyleSheet.create({
     paddingBottom: spacing['2xl'],
     gap: spacing.md,
   },
+  // Tablet grid: each row is a flex row with even gap between
+  // cells. `flex: 1` on the cell so each card fills its column.
+  columnWrapper: { gap: spacing.md },
+  cell: { flex: 1, minWidth: 0 },
   h1: {
     color: colors.textPrimary,
     fontSize: 34,

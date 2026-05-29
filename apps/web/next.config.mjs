@@ -49,6 +49,22 @@ const nextConfig = {
     '@stockwars/design-tokens',
     '@stockwars/types',
   ],
+  // Phase 8: route renames. The (app) shell adopted /markets, /portfolio,
+  // /create as the canonical paths. Old URLs in shared links, bookmarks,
+  // and external embeds redirect cleanly so no one ends up on a 404.
+  async redirects() {
+    return [
+      { source: '/app', destination: '/markets', permanent: true },
+      { source: '/dashboard', destination: '/markets', permanent: true },
+      { source: '/stocks', destination: '/markets', permanent: true },
+      { source: '/stocks/create', destination: '/create', permanent: true },
+      // Legacy stock-detail path. The page used to issue this redirect at
+      // request time; doing it at the config level skips the React render.
+      { source: '/stocks/:ticker', destination: '/s/:ticker', permanent: true },
+      { source: '/profile', destination: '/portfolio', permanent: true },
+      { source: '/u/me', destination: '/portfolio', permanent: true },
+    ];
+  },
 };
 
 export default nextConfig;

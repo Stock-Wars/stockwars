@@ -14,17 +14,27 @@ import { provisionUserFromClerk } from '../services/provision.js';
 declare module 'fastify' {
   interface FastifyRequest {
     user?: User;
+    /**
+     * Phase 1 perf investigation: per-request timing breadcrumbs. The auth
+     * hook records `authMs` (token verify + user lookup + lazy provisioning,
+     * if any); an `onResponse` hook in server.ts reads this alongside the
+     * total handler duration to emit a single `[handler-perf]` line per
+     * authed API request that matches our perf-relevant routes.
+     */
+    perf?: { authMs?: number };
   }
 }
 
 // Routes that bypass auth: health checks, the guest-account creation endpoint
-// (no session yet by definition), public profile lookups, and the pre-launch
-// waitlist (signups happen before any Clerk identity exists).
+// (no session yet by definition), public profile lookups, the pre-launch
+// waitlist (signups happen before any Clerk identity exists), and the
+// Stripe webhook (authenticates via Stripe signature, not Clerk session).
 const PUBLIC_ROUTE_PREFIXES = [
   '/api/health',
   '/api/auth/',
   '/api/public/',
   '/api/waitlist/',
+  '/api/webhooks/',
 ] as const;
 
 function isPublicRoute(url: string): boolean {
@@ -49,6 +59,11 @@ export async function registerAuthHook(app: FastifyInstance): Promise<void> {
       reply.code(503).send({ error: 'auth_disabled', message: 'Clerk is not configured' });
       return reply;
     }
+
+    // Phase 1 perf investigation: time the auth path (token verify + Postgres
+    // user lookup + lazy provisioning when needed). Stashed on req.perf so
+    // the onResponse handler-perf log can surface it without re-timing.
+    const authStart = performance.now();
 
     const token = extractToken(req);
     if (!token) {
@@ -78,7 +93,13 @@ export async function registerAuthHook(app: FastifyInstance): Promise<void> {
       user = provisioned.user;
       justCreatedThisRequest = provisioned.justCreated;
     }
-    if (user.isBanned) {
+    // Banned users still get a 403 on every endpoint EXCEPT `/api/me`.
+    // Allowing /api/me through gives the web app a way to detect the
+    // ban and render the BanOverlay; without this exemption the
+    // banned user would just see a stuck loading spinner with no
+    // explanation. All other endpoints stay locked.
+    const isMeRoute = url === '/api/me' || url === '/api/me/';
+    if (user.isBanned && !isMeRoute) {
       reply.code(403).send({ error: 'banned', reason: user.banReason ?? null });
       return reply;
     }
@@ -137,6 +158,8 @@ export async function registerAuthHook(app: FastifyInstance): Promise<void> {
         }
       }
     }
+
+    req.perf = { authMs: performance.now() - authStart };
   });
 }
 

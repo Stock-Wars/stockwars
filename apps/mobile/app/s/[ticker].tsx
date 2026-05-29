@@ -9,18 +9,20 @@ import {
 import { listingProgressPct, priceCentiCents } from '@stockwars/config';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { ChevronLeft, Eye, Flame } from 'lucide-react-native';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Dimensions, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CandlestickChart } from '../../src/components/CandlestickChart';
 import { ChangeBadge } from '../../src/components/ChangeBadge';
 import { LikeButton } from '../../src/components/LikeButton';
 import { LineChartView } from '../../src/components/LineChartView';
-import { OrbitLoaderMini, OrbitLoaderScreen } from '../../src/components/OrbitLoader';
+import { OrbitLoaderScreen } from '../../src/components/OrbitLoader';
 import { ReportButton } from '../../src/components/ReportButton';
 import { ShareButton } from '../../src/components/ShareButton';
 import { StockComments } from '../../src/components/StockComments';
 import { StockImage, stockNameColor } from '../../src/components/StockImage';
+import { StockWarsDots } from '../../src/components/StockWarsDots';
+import { StyledUsername } from '../../src/components/StyledUsername';
 import { TradePanel } from '../../src/components/TradePanel';
 import { VerifiedCheckmark } from '../../src/components/VerifiedCheckmark';
 import { useApi } from '../../src/lib/api';
@@ -87,6 +89,17 @@ export default function StockDetailScreen() {
   const onBack = useSafeBack();
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
 
+  // Stable identity — the previous inline callback was a new
+  // function every render, so the RangeStrip's effect (which
+  // depends on `onCandlesLoaded`) re-ran constantly and the
+  // 3-dot loader never settled. With useCallback the function
+  // identity stays put across renders.
+  const handleCandlesLoaded = useCallback((next: Candle[], bucket: number) => {
+    setState((prev) =>
+      prev.kind === 'ready' ? { ...prev, candles: next, bucketSeconds: bucket } : prev,
+    );
+  }, []);
+
   const load = useCallback(async () => {
     if (!ticker) return;
     try {
@@ -94,7 +107,7 @@ export default function StockDetailScreen() {
       let candles: Candle[] = [];
       let bucketSeconds = 0;
       try {
-        const history = await api.priceHistory(detail.stock.id, '1d');
+        const history = await api.priceHistory(detail.stock.id, '1m');
         candles = history.candles;
         bucketSeconds = history.bucketSeconds;
       } catch (err) {
@@ -201,6 +214,7 @@ export default function StockDetailScreen() {
         shareBps={Math.round(priceChangePct * 100)}
         reportTarget={stock.id}
         displayName={stock.displayName}
+        priceCentiCents={stock.priceCentiCents}
       />
       <ScrollView contentContainerStyle={styles.scroll}>
         <Identity
@@ -229,11 +243,7 @@ export default function StockDetailScreen() {
           stockId={stock.id}
           liveCandles={candles}
           liveBucketSeconds={state.bucketSeconds}
-          onCandlesLoaded={(next, bucket) =>
-            setState((prev) =>
-              prev.kind === 'ready' ? { ...prev, candles: next, bucketSeconds: bucket } : prev,
-            )
-          }
+          onCandlesLoaded={handleCandlesLoaded}
         />
 
         <TradePanel detail={detail} cashBalanceCents={cashBalanceCents} onTraded={load} />
@@ -241,6 +251,11 @@ export default function StockDetailScreen() {
         <StatsGrid detail={detail} />
 
         {stock.status !== 'LISTED' ? <ListingProgress detail={detail} /> : null}
+
+        {/* Comments live above the holders/trades cards — most-used
+            engagement surface, so it shouldn't be buried below dense
+            tables you have to scroll past. */}
+        <StockComments stockId={stock.id} />
 
         <View style={styles.card}>
           <View style={styles.cardHeader}>
@@ -265,7 +280,7 @@ export default function StockDetailScreen() {
                   ]}
                 >
                   <Text style={styles.holderName}>
-                    @{h.username}
+                    <StyledUsername username={h.username} cosmetics={h} style={styles.holderName} />
                     {h.isCreator ? <Text style={styles.creatorBadge}> CREATOR</Text> : null}
                   </Text>
                   <Text style={styles.holderPct}>{formatPctOfSupply(h.pctOfSupply)}</Text>
@@ -292,7 +307,7 @@ export default function StockDetailScreen() {
                       pressed ? styles.tradeRowPressed : null,
                     ]}
                   >
-                    <Text style={styles.tradeUser}>@{t.username}</Text>
+                    <StyledUsername username={t.username} cosmetics={t} style={styles.tradeUser} />
                     <View
                       style={[styles.tradePill, isBuy ? styles.tradePillBuy : styles.tradePillSell]}
                     >
@@ -312,8 +327,6 @@ export default function StockDetailScreen() {
             </View>
           )}
         </View>
-
-        <StockComments stockId={stock.id} />
       </ScrollView>
     </View>
   );
@@ -325,6 +338,7 @@ function TopChrome({
   shareBps,
   reportTarget,
   displayName,
+  priceCentiCents,
 }: {
   ticker: string;
   onBack: () => void;
@@ -334,6 +348,10 @@ function TopChrome({
    *  render. */
   reportTarget?: string | null;
   displayName?: string | null;
+  /** Centi-cents price for the TikTok preview modal — when present
+   *  the TikTok share button opens the 9:16 mock instead of the
+   *  generic share-sheet hand-off. */
+  priceCentiCents?: string | null;
 }) {
   return (
     <View style={styles.chrome}>
@@ -357,6 +375,10 @@ function TopChrome({
                 ticker,
                 change24hBps: shareBps ?? null,
                 url: `${siteOrigin()}/s/${encodeURIComponent(ticker)}`,
+                ...(displayName ? { displayName } : {}),
+                ...(priceCentiCents !== undefined && priceCentiCents !== null
+                  ? { priceCentiCents }
+                  : {}),
               },
             }}
           />
@@ -404,13 +426,13 @@ function Identity({
               {stock.status === 'LISTED' ? 'Listed' : 'Active'}
               {creator ? '  ·  by ' : ''}
               {creator ? (
-                <Text
+                <StyledUsername
+                  username={creator.username}
+                  cosmetics={creator}
                   style={styles.creatorLink}
                   onPress={() => router.push(`/u/${encodeURIComponent(creator.username)}`)}
                   suppressHighlighting
-                >
-                  @{creator.username}
-                </Text>
+                />
               ) : null}
             </Text>
             {isTrending ? (
@@ -489,16 +511,22 @@ function ChartCard({
   // padded spacing.lg on both sides — subtract both to get the
   // inner chart width.
   const width = Dimensions.get('window').width - spacing.lg * 2 - spacing.lg * 2;
-  const [range, setRange] = useState<ChartRange>('1d');
+  const [range, setRange] = useState<ChartRange>('1m');
   const [view, setView] = useState<'candles' | 'line'>('candles');
   const [reloading, setReloading] = useState(false);
+  // Skip the first run of the range effect — the screen already
+  // loaded `1m` data into `liveCandles` before this component
+  // mounted, so re-fetching the same range on first paint would
+  // flash the three-dot loader for no real reason. After that the
+  // effect runs normally for every range change.
+  const skipFirstFetch = useRef(true);
 
-  // Re-fetch when the user picks a different range. The first
-  // paint uses `liveCandles` from the screen so the chart isn't
-  // blank during navigation, and the screen keeps appending
-  // live ticks as long as the active range still matches.
   useEffect(() => {
-    if (range === '1d') return; // matches the screen's initial load
+    if (skipFirstFetch.current) {
+      skipFirstFetch.current = false;
+      setReloading(false);
+      return;
+    }
     let cancelled = false;
     setReloading(true);
     void (async () => {
@@ -571,7 +599,7 @@ function ChartCard({
         })}
         {reloading ? (
           <View style={{ marginLeft: 'auto' }}>
-            <OrbitLoaderMini />
+            <StockWarsDots size="md" />
           </View>
         ) : null}
       </View>
@@ -636,6 +664,10 @@ function applyLiveUpdate(
     maxCashInCents: payload.maxCashInCents,
     athPriceCentiCents: priceCentiCents(maxCashIn, 0n).toString(),
   };
+  // Live trade payloads don't carry the trader's cosmetics. Use
+  // null defaults — the StyledUsername falls back to plain text
+  // until the next full /api/stocks/<ticker> fetch refreshes the
+  // row with real cosmetic data.
   const incoming = {
     id: payload.latestTrade.id,
     userId: payload.latestTrade.userId,
@@ -647,6 +679,13 @@ function applyLiveUpdate(
     feeCents: '0',
     createdAt: payload.latestTrade.timestamp,
     username: payload.latestTrade.username,
+    vipUsernameColor: null,
+    vipUsernameGlow: false,
+    vipBadgeIds: [] as string[],
+    profileImageUrl: null,
+    prestigeBadges: [] as never[],
+    equippedBadge: null,
+    effectiveBadge: null,
   };
   const deduped = detail.recentTrades.filter((t) => t.id !== incoming.id);
   const recentTrades = [incoming, ...deduped].slice(0, RECENT_TRADES_CAP);
@@ -655,7 +694,14 @@ function applyLiveUpdate(
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.background },
-  scroll: { padding: spacing.lg, gap: spacing.lg, paddingBottom: spacing['3xl'] },
+  scroll: {
+    padding: spacing.lg,
+    gap: spacing.lg,
+    paddingBottom: spacing['3xl'],
+    width: '100%',
+    maxWidth: 720,
+    alignSelf: 'center',
+  },
 
   chrome: {
     flexDirection: 'row',

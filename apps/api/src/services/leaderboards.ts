@@ -4,9 +4,16 @@ import {
   priceCentiCents,
   sharesForCash,
 } from '@stockwars/config';
+import type { PrestigeTier } from '@stockwars/db';
+import { trackEvent } from '../lib/analytics.js';
 import { recordEngagement } from '../lib/engagement.js';
 import { prisma } from '../lib/prisma.js';
 import { weekStart } from '../lib/time-buckets.js';
+import {
+  TOMBSTONE_COSMETICS,
+  USER_COSMETICS_SELECT,
+  toUserCosmetics,
+} from '../lib/user-cosmetics.js';
 import { broadcastNotificationNew } from '../sockets/broadcast.js';
 import { type LeaderboardRankKind, notifyLeaderboardRank } from './notifications.js';
 
@@ -63,6 +70,13 @@ export type TraderRow = {
    * yet — first read of the weekly board lazily takes a snapshot.
    */
   weekGainCents: string | null;
+  // Phase 7 follow-on: cosmetic + prestige plumbing.
+  vipUsernameColor: string | null;
+  vipUsernameGlow: boolean;
+  vipBadgeIds: string[];
+  prestigeBadges: PrestigeTier[];
+  equippedBadge: PrestigeTier | null;
+  effectiveBadge: PrestigeTier | null;
 };
 
 export type CreatorRow = {
@@ -90,6 +104,13 @@ export type CreatorRow = {
     /** Centi-cents — feed straight into formatPrice. */
     priceCentiCents: string;
   } | null;
+  // Phase 7 follow-on: cosmetic + prestige plumbing.
+  vipUsernameColor: string | null;
+  vipUsernameGlow: boolean;
+  vipBadgeIds: string[];
+  prestigeBadges: PrestigeTier[];
+  equippedBadge: PrestigeTier | null;
+  effectiveBadge: PrestigeTier | null;
 };
 
 export type StockRow = {
@@ -123,9 +144,28 @@ export type StockRow = {
    * indicate a loss for the period.
    */
   gainBps: number | null;
+  /** Cosmetics for the leaderboard tile — VIP-uploaded image or
+   *  the curated color pair the StockImage renders from. */
+  customImageUrl: string | null;
+  customColorPrimary: string | null;
+  customColorAccent: string | null;
 };
 
 export type LeaderboardPeriod = 'all_time' | 'weekly';
+
+export type ClanRow = {
+  rank: number;
+  clanId: string;
+  slug: string;
+  name: string;
+  imageUrl: string | null;
+  memberCount: number;
+  /** Sum across every clan member of (cashBalance + curve-priced holdings).
+   *  String-encoded BigInt cents so the JSON survives serialization. */
+  totalNetWorthCents: string;
+};
+
+export type ClanLeaderboardSort = 'members' | 'networth';
 
 /**
  * Stock leaderboard direction. `gainers` = sort high-to-low on
@@ -174,7 +214,13 @@ export async function topTraders(args: {
   // notification text matches what the user sees on the board.
   if (offset === 0) {
     const topRows = rows.filter((r) => r.rank <= TOP_N_FOR_MILESTONE);
-    void fireFirstLeaderboardAppearance(topRows.map((r) => r.userId));
+    void fireFirstLeaderboardAppearance(
+      topRows.map((r) => ({
+        userId: r.userId,
+        rank: r.rank,
+        kind: 'LEADERBOARD_RANK_TRADER',
+      })),
+    );
     void fireLeaderboardRankNotifications(
       topRows.map((r) => ({
         recipientUserId: r.userId,
@@ -236,9 +282,18 @@ export async function topCreators(args: {
   }
 
   // ALL users who have ever created a stock — gives us the full
-  // roster to pad the leaderboard with.
+  // roster to pad the leaderboard with. Phase 6 follow-up: exclude
+  // force-deleted stocks so the creators board doesn't list a
+  // creator under their now-removed stock's renamed ticker.
   const allCreatorStocks = await prisma.stock.findMany({
-    where: { creator: { isDeleted: false, isBanned: false } },
+    where: {
+      creator: { isDeleted: false, isBanned: false },
+      forceDeletedAt: null,
+      // Top-creators board is a global ranking — clan-scoped stocks
+      // shouldn't pad a creator's cashflow on a board that public
+      // viewers can't reach those stocks from.
+      clanId: null,
+    },
     select: {
       id: true,
       ticker: true,
@@ -288,7 +343,12 @@ export async function topCreators(args: {
 
   const users = await prisma.user.findMany({
     where: { id: { in: slice.map((r) => r.userId) } },
-    select: { id: true, username: true, isDeleted: true },
+    select: {
+      id: true,
+      username: true,
+      isDeleted: true,
+      ...USER_COSMETICS_SELECT,
+    },
   });
   const userById = new Map(users.map((u) => [u.id, u]));
 
@@ -316,6 +376,7 @@ export async function topCreators(args: {
             priceCentiCents: priceCentiCents(top.cashIn, top.sharesOut).toString(),
           }
         : null,
+      ...(u && !u.isDeleted ? toUserCosmetics(u) : TOMBSTONE_COSMETICS),
     };
   });
 
@@ -325,7 +386,13 @@ export async function topCreators(args: {
   // ambient state, not a moment to nudge about.
   if (offset === 0 && args.period === 'weekly') {
     const topCreatorRows = rows.filter((r) => r.rank <= TOP_N_FOR_MILESTONE);
-    void fireFirstLeaderboardAppearance(topCreatorRows.map((r) => r.userId));
+    void fireFirstLeaderboardAppearance(
+      topCreatorRows.map((r) => ({
+        userId: r.userId,
+        rank: r.rank,
+        kind: 'LEADERBOARD_RANK_CREATOR',
+      })),
+    );
     void fireLeaderboardRankNotifications(
       topCreatorRows.map((r) => ({
         recipientUserId: r.userId,
@@ -375,7 +442,10 @@ export async function topStocks(args: {
   if (cached) return cached;
 
   const allStocks = await prisma.stock.findMany({
-    where: { status: { in: ['ACTIVE', 'LISTED'] } },
+    // Top stocks board ranks the global market only — clan-scoped
+    // stocks live on per-clan boards (services/clans + extra
+    // leaderboard categories).
+    where: { status: { in: ['ACTIVE', 'LISTED'] }, clanId: null },
   });
   if (allStocks.length === 0) return writeCache(cacheKey, [], LIVE_TTL_MS);
 
@@ -460,6 +530,9 @@ export async function topStocks(args: {
     volumeCents: (weeklyVolByStock.get(entry.stock.id) ?? 0n).toString(),
     currentPriceCentiCents: entry.currentCC.toString(),
     gainBps: entry.gainBps,
+    customImageUrl: entry.stock.customImageUrl,
+    customColorPrimary: entry.stock.customColorPrimary,
+    customColorAccent: entry.stock.customColorAccent,
   }));
 
   // Fan out a "your stock is on the leaderboard" notification to
@@ -528,6 +601,7 @@ async function computeAllTimeTraders(limit: number, offset: number): Promise<Tra
           stock: { select: { cashIn: true, sharesOut: true } },
         },
       },
+      ...USER_COSMETICS_SELECT,
     },
   });
 
@@ -542,7 +616,12 @@ async function computeAllTimeTraders(limit: number, offset: number): Promise<Tra
         total += cashForShares(h.stock.cashIn, h.stock.sharesOut, h.shares);
       }
     }
-    return { id: u.id, username: u.username, netWorth: total };
+    return {
+      id: u.id,
+      username: u.username,
+      netWorth: total,
+      cosmetics: toUserCosmetics(u),
+    };
   });
 
   valued.sort((a, b) => (b.netWorth > a.netWorth ? 1 : b.netWorth < a.netWorth ? -1 : 0));
@@ -554,6 +633,7 @@ async function computeAllTimeTraders(limit: number, offset: number): Promise<Tra
     username: v.username,
     netWorthCents: v.netWorth.toString(),
     weekGainCents: null,
+    ...v.cosmetics,
   }));
 }
 
@@ -587,6 +667,7 @@ async function computeWeeklyTraders(limit: number, offset: number): Promise<Trad
           stock: { select: { cashIn: true, sharesOut: true } },
         },
       },
+      ...USER_COSMETICS_SELECT,
     },
   });
   if (candidates.length === 0) return [];
@@ -641,6 +722,7 @@ async function computeWeeklyTraders(limit: number, offset: number): Promise<Trad
       username: u.username,
       netWorth: current,
       weekGain: current - baseline,
+      cosmetics: toUserCosmetics(u),
     };
   });
 
@@ -657,6 +739,7 @@ async function computeWeeklyTraders(limit: number, offset: number): Promise<Trad
     username: v.username,
     netWorthCents: v.netWorth.toString(),
     weekGainCents: v.weekGain.toString(),
+    ...v.cosmetics,
   }));
 }
 
@@ -690,24 +773,40 @@ function clampOffset(offset: number): number {
  * the milestone exists), and never blocks the leaderboard read —
  * caller invokes via `void` so the response goes back immediately.
  */
-async function fireFirstLeaderboardAppearance(userIds: string[]): Promise<void> {
-  if (userIds.length === 0) return;
-  // Pull only the rows that *might* need the milestone — saves N
-  // engagement upserts when most of the top 10 are repeat appearances.
-  const candidates = await prisma.user.findMany({
-    where: {
-      id: { in: userIds },
-      engagementMilestones: { equals: {} },
-    },
-    select: { id: true },
+async function fireFirstLeaderboardAppearance(
+  rows: Array<{ userId: string; rank: number; kind: LeaderboardRankKind }>,
+): Promise<void> {
+  if (rows.length === 0) return;
+  // Pre-fetch every candidate's milestone bag so we can both (a) skip
+  // the engagement write for users who already have the milestone and
+  // (b) fire the analytics event ONLY for the genuine first time.
+  // Engagement is idempotent on its own — but `trackEvent` isn't, and
+  // we don't want a leaderboard re-render on the same week to spam
+  // PostHog with another `first_leaderboard_appearance` per user.
+  const userIds = Array.from(new Set(rows.map((r) => r.userId)));
+  const users = await prisma.user.findMany({
+    where: { id: { in: userIds } },
+    select: { id: true, engagementMilestones: true },
   });
-  // The cheap pre-filter above only catches users with a totally
-  // empty milestones object. Anyone with other milestones recorded
-  // (e.g. first_trade) would be missed, so fall back to walking the
-  // input set and letting recordEngagement() decide. Engagement is
-  // idempotent so the doubled traffic is fine.
-  const toFire = candidates.length > 0 ? candidates.map((c) => c.id) : userIds;
-  await Promise.all(toFire.map((id) => recordEngagement(id, 'first_leaderboard_appearance')));
+  const alreadyByUser = new Map<string, boolean>();
+  for (const u of users) {
+    const ms = (u.engagementMilestones ?? {}) as Record<string, string>;
+    alreadyByUser.set(u.id, Boolean(ms.first_leaderboard_appearance));
+  }
+  await Promise.all(
+    rows.map(async (r) => {
+      if (alreadyByUser.get(r.userId)) return;
+      await recordEngagement(r.userId, 'first_leaderboard_appearance');
+      trackEvent({
+        userId: r.userId,
+        event: 'first_leaderboard_appearance',
+        properties: {
+          category: r.kind,
+          rank: r.rank,
+        },
+      });
+    }),
+  );
 }
 
 type RankNotification = {
@@ -764,4 +863,125 @@ async function fireLeaderboardRankNotifications(entries: RankNotification[]): Pr
  */
 export function _clearLeaderboardCacheForTests(): void {
   CACHE.clear();
+}
+
+/**
+ * Top clans. Two sort modes share one fetcher because both need the
+ * same per-clan member roster + curve-priced holdings sum to render
+ * the row body (member count + total net worth side-by-side in the
+ * UI). The only thing that changes is the ORDER BY.
+ *
+ * Net worth is summed across every member's (cash + curve-priced
+ * holdings) — global stocks AND clan-scoped stocks both contribute,
+ * matching the explicit product decision that scoping is a
+ * visibility/access boundary, not a separate ledger. Same
+ * cashForShares walk as computeAllTimeTraders so the math stays
+ * consistent across boards.
+ *
+ * Cache: 60s in-memory, same as the other live boards. Per-clan net
+ * worth touches every member's holdings so this is the most
+ * expensive board to compute; the TTL keeps the worst case bounded.
+ */
+export async function topClans(args: {
+  sort: ClanLeaderboardSort;
+  limit: number;
+  offset: number;
+}): Promise<ClanRow[]> {
+  const limit = clampLimit(args.limit);
+  const offset = clampOffset(args.offset);
+  const cacheKey = `clans:${args.sort}:${limit}:${offset}`;
+  const cached = readCache<ClanRow[]>(cacheKey);
+  if (cached) return cached;
+
+  const clans = await prisma.clan.findMany({
+    where: { disbandedAt: null },
+    select: {
+      id: true,
+      slug: true,
+      name: true,
+      imageUrl: true,
+      memberCount: true,
+      members: { select: { userId: true } },
+    },
+  });
+  if (clans.length === 0) return writeCache(cacheKey, [], LIVE_TTL_MS);
+
+  const allUserIds = new Set<string>();
+  for (const c of clans) for (const m of c.members) allUserIds.add(m.userId);
+
+  const users = await prisma.user.findMany({
+    where: { id: { in: [...allUserIds] }, isBanned: false, isDeleted: false },
+    select: {
+      id: true,
+      cashBalance: true,
+      holdings: {
+        select: {
+          shares: true,
+          stock: { select: { cashIn: true, sharesOut: true } },
+        },
+      },
+    },
+  });
+
+  const netWorthByUser = new Map<string, bigint>();
+  for (const u of users) {
+    let total = u.cashBalance;
+    for (const h of u.holdings) {
+      if (h.shares > 0n && h.stock.sharesOut >= h.shares) {
+        total += cashForShares(h.stock.cashIn, h.stock.sharesOut, h.shares);
+      }
+    }
+    netWorthByUser.set(u.id, total);
+  }
+
+  type Aggregated = {
+    clanId: string;
+    slug: string;
+    name: string;
+    imageUrl: string | null;
+    memberCount: number;
+    totalNetWorth: bigint;
+  };
+
+  const aggregated: Aggregated[] = clans.map((c) => {
+    let total = 0n;
+    for (const m of c.members) {
+      total += netWorthByUser.get(m.userId) ?? 0n;
+    }
+    return {
+      clanId: c.id,
+      slug: c.slug,
+      name: c.name,
+      imageUrl: c.imageUrl,
+      // Use the live count from the relation (authoritative) rather
+      // than the denorm — denorm drift would silently corrupt the
+      // ranking, and the relation is already loaded.
+      memberCount: c.members.length,
+      totalNetWorth: total,
+    };
+  });
+
+  aggregated.sort((a, b) => {
+    if (args.sort === 'members') {
+      if (a.memberCount !== b.memberCount) return b.memberCount - a.memberCount;
+      // Ties broken by total net worth desc, then by name asc for stability.
+      if (a.totalNetWorth !== b.totalNetWorth) return b.totalNetWorth > a.totalNetWorth ? 1 : -1;
+      return a.name.localeCompare(b.name);
+    }
+    if (a.totalNetWorth !== b.totalNetWorth) return b.totalNetWorth > a.totalNetWorth ? 1 : -1;
+    if (a.memberCount !== b.memberCount) return b.memberCount - a.memberCount;
+    return a.name.localeCompare(b.name);
+  });
+
+  const slice = aggregated.slice(offset, offset + limit);
+  const rows: ClanRow[] = slice.map((c, i) => ({
+    rank: offset + i + 1,
+    clanId: c.clanId,
+    slug: c.slug,
+    name: c.name,
+    imageUrl: c.imageUrl,
+    memberCount: c.memberCount,
+    totalNetWorthCents: c.totalNetWorth.toString(),
+  }));
+  return writeCache(cacheKey, rows, LIVE_TTL_MS);
 }

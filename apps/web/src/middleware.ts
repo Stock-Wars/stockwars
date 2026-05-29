@@ -14,8 +14,15 @@ export default isRealClerkKey ? clerkMiddleware() : () => NextResponse.next();
 
 export const config = {
   matcher: [
-    // Skip Next.js internals and all static files, unless found in search params.
-    '/((?!_next|[^?]*\\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|csv|docx?|xlsx?|zip|webmanifest)).*)',
+    // Skip Next.js internals, static files, AND OG/Twitter image
+    // routes. The OG generators are server-rendered metadata files
+    // that link previewers (iMessage / Discord / X) fetch with no
+    // cookies — running them through Clerk's dev-browser handshake
+    // produced a 404 on raw curls and silently degraded the rich
+    // preview to "title + favicon" in iMessage. Excluded by an
+    // explicit suffix match here so production link previewers
+    // never get bounced by Clerk either.
+    '/((?!_next|[^?]*\\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|csv|docx?|xlsx?|zip|webmanifest)|.*opengraph-image|.*twitter-image).*)',
     // Always run for API routes.
     '/(api|trpc)(.*)',
   ],

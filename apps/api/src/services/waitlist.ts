@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { FastifyBaseLogger } from 'fastify';
 import { env } from '../config.js';
 import { renderWaitlistWelcomeEmail } from '../emails/waitlist-welcome.js';
+import { trackEvent } from '../lib/analytics.js';
 import { prisma } from '../lib/prisma.js';
 import { getResendDriver } from '../lib/resend.js';
 import { generateUniqueWaitlistCode, isValidWaitlistCode } from '../lib/waitlist-codes.js';
@@ -158,6 +159,21 @@ export async function signupForWaitlist(
   } catch (err) {
     log.warn({ err, email, entryId: created.id }, '[waitlist] resend sync failed (deferred)');
   }
+
+  // Pre-auth analytics event: no User row yet, so distinct_id uses an
+  // `anon-` prefix tied to the waitlist row id. When the same email
+  // later signs up and we call `posthog.identify(user.id, …)`, the
+  // browser-side merge folds these earlier events under the new
+  // identity automatically.
+  trackEvent({
+    userId: `anon-${created.id}`,
+    event: 'waitlist_signup_submitted',
+    properties: {
+      referred_by_code: cleanReferralCode,
+      position,
+      had_referrer: cleanReferralCode !== null,
+    },
+  });
 
   return {
     position,

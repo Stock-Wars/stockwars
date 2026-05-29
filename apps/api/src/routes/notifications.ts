@@ -35,6 +35,7 @@ const NotificationPrefsPatch = z
     notifySellsOfYourStock: z.boolean(),
     notifyLeaderboardAppearances: z.boolean(),
     notifyLikesOnYourStock: z.boolean(),
+    notifyReferralPayouts: z.boolean(),
   })
   .partial()
   .refine((obj) => Object.keys(obj).length > 0, { message: 'At least one field required' });
@@ -48,6 +49,7 @@ const NOTIFICATION_PREF_FIELDS = {
   notifySellsOfYourStock: true,
   notifyLeaderboardAppearances: true,
   notifyLikesOnYourStock: true,
+  notifyReferralPayouts: true,
 } as const;
 
 export async function notificationRoutes(app: FastifyInstance): Promise<void> {

@@ -1,15 +1,18 @@
 'use client';
 
-import type { ShareTarget } from '@stockwars/api-client';
 import {
-  Check,
-  Link2,
-  MessageCircle,
-  MessageCircleMore,
-  MessageSquare,
-  Send,
-  Twitter,
-} from 'lucide-react';
+  InstagramIcon,
+  MailIcon,
+  MessagesIcon,
+  RedditIcon,
+  SnapchatIcon,
+  TelegramIcon,
+  TikTokIcon,
+  WhatsAppIcon,
+  XIcon,
+} from '@/components/sharing/BrandIcons';
+import type { ShareTarget } from '@stockwars/api-client';
+import { Check, Link2 } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 
 /**
@@ -39,7 +42,7 @@ export function ShareSheet({
   anchor,
   copiedTarget,
 }: {
-  items: ShareSheetItem[];
+  items: ShareSheetItemMeta[];
   open: boolean;
   onClose: () => void;
   onSelect: (target: ShareTarget) => void;
@@ -94,8 +97,19 @@ export function ShareSheet({
                 onClick={() => onSelect(item.target)}
                 className="flex w-full items-center gap-3 rounded-md px-3 py-2 text-left text-sm text-brand-textPrimary hover:bg-brand-surface"
               >
-                <span className="flex h-5 w-5 items-center justify-center text-brand-textSecondary">
-                  {justCopied ? <Check className="h-4 w-4 text-brand-up" /> : item.icon}
+                <span
+                  className="flex h-5 w-5 items-center justify-center"
+                  // Brand tint when the item provides one — gives IG / Snap /
+                  // TikTok / X / etc. their recognizable color in the
+                  // dropdown. Lucide icons (Copy link) inherit the neutral
+                  // text color when no tint is set.
+                  style={item.tint ? { color: item.tint } : { color: 'currentColor' }}
+                >
+                  {justCopied ? (
+                    <Check className="h-4 w-4 text-brand-up" />
+                  ) : (
+                    <span className={item.tint ? '' : 'text-brand-textSecondary'}>{item.icon}</span>
+                  )}
                 </span>
                 <span className="flex-1">{justCopied ? 'Copied' : item.label}</span>
               </button>
@@ -108,27 +122,44 @@ export function ShareSheet({
 }
 
 /**
- * Default item set used by every share surface. One generic Copy
- * link at the top, then platforms in popularity order. We only
- * surface targets that actually compose a share — the previously-
- * shipped "Open TikTok" / "Open Discord" entries were really just
- * "open the app to a blank surface and hope you remember to paste
- * the clipboard," which felt like dead UI. If the user wants to
- * post to one of those, Copy link is the honest path.
+ * Default item set used by every share surface. Order is the social
+ * attack surface first (where teen sharing actually happens) then
+ * the text-first channels, with Copy link pinned at the top.
  *
- * Order is intentional:
- *   1. Copy link — most-clicked everywhere
- *   2. iMessage — top of the funnel for teen sharing on iOS
- *   3. X — public-square share
- *   4. WhatsApp / Telegram / Reddit — open share-intent URLs
+ * For Instagram / Snapchat / TikTok we don't have a public web share
+ * intent the way X / WhatsApp / Reddit do — the handlers fall back
+ * to clipboard + open-the-app, matching the mobile app's pattern.
+ *
+ * The `mobileOnly` flag hides items that only make sense from a
+ * phone (`sms:` scheme, `mailto:` is fine on desktop, native share
+ * sheet is mobile-only). Desktop callers filter the list before
+ * rendering.
  */
-export function defaultShareItems(): ShareSheetItem[] {
+export type ShareSheetItemMeta = ShareSheetItem & {
+  /** Hide on desktop browsers (no SMS app to hand off to, etc.). */
+  mobileOnly?: boolean;
+  /** Brand color used to tint the glyph. */
+  tint?: string;
+};
+
+export function defaultShareItems(): ShareSheetItemMeta[] {
+  const ICON = 'h-4 w-4';
   return [
-    { target: 'copy', label: 'Copy link', icon: <Link2 className="h-4 w-4" /> },
-    { target: 'imessage', label: 'iMessage', icon: <MessageSquare className="h-4 w-4" /> },
-    { target: 'twitter', label: 'Post to X', icon: <Twitter className="h-4 w-4" /> },
-    { target: 'whatsapp', label: 'WhatsApp', icon: <MessageCircle className="h-4 w-4" /> },
-    { target: 'telegram', label: 'Telegram', icon: <Send className="h-4 w-4" /> },
-    { target: 'reddit', label: 'Reddit', icon: <MessageCircleMore className="h-4 w-4" /> },
+    { target: 'copy', label: 'Copy link', icon: <Link2 className={ICON} /> },
+    {
+      target: 'imessage',
+      label: 'iMessage',
+      icon: <MessagesIcon size={16} />,
+      tint: '#1FAD52',
+      mobileOnly: true,
+    },
+    { target: 'instagram', label: 'Instagram', icon: <InstagramIcon size={16} />, tint: '#E1306C' },
+    { target: 'snapchat', label: 'Snapchat', icon: <SnapchatIcon size={16} />, tint: '#F2B91A' },
+    { target: 'tiktok', label: 'TikTok', icon: <TikTokIcon size={16} />, tint: '#000000' },
+    { target: 'twitter', label: 'X', icon: <XIcon size={16} />, tint: '#000000' },
+    { target: 'whatsapp', label: 'WhatsApp', icon: <WhatsAppIcon size={16} />, tint: '#25D366' },
+    { target: 'telegram', label: 'Telegram', icon: <TelegramIcon size={16} />, tint: '#229ED9' },
+    { target: 'reddit', label: 'Reddit', icon: <RedditIcon size={16} />, tint: '#FF4500' },
+    { target: 'mail', label: 'Mail', icon: <MailIcon size={16} />, tint: '#1A8CFF' },
   ];
 }

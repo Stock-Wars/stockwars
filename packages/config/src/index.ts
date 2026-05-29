@@ -3,3 +3,5 @@
 // module evaluation order).
 export * from './constants';
 export * from './pricing';
+export * from './currency-packs';
+export * from './vip-cosmetics';

@@ -1,6 +1,7 @@
 import type { LucideIcon } from 'lucide-react-native';
 import { Pressable, StyleSheet, Text } from 'react-native';
 import { withAlpha } from '../lib/colors';
+import { haptics } from '../lib/haptics';
 import { colors, radius, spacing } from '../lib/theme';
 
 type Props = {
@@ -19,7 +20,10 @@ type Props = {
 export function FilterChip({ label, icon: Icon, active, onPress }: Props) {
   return (
     <Pressable
-      onPress={onPress}
+      onPress={() => {
+        haptics.selection();
+        onPress();
+      }}
       hitSlop={4}
       style={({ pressed }) => [
         styles.base,

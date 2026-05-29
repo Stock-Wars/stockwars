@@ -1,7 +1,9 @@
 'use client';
 
+import { TRANSITIONS } from '@/lib/motion';
 import { useAuthedApi } from '@/lib/use-authed-api';
 import type { ReactionCounts, ReactionType } from '@stockwars/api-client';
+import { AnimatePresence, motion } from 'framer-motion';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { REACTION_ICONS, REACTION_LABELS, REACTION_ORDER } from './icons';
 
@@ -95,12 +97,15 @@ export function ReactionBar({ commentId, counts, viewerReaction, onUpdated }: Pr
       {visiblePills.map((type) => {
         const Icon = REACTION_ICONS[type];
         const isMine = localViewer === type;
+        const count = localCounts[type];
         return (
-          <button
+          <motion.button
             key={type}
             type="button"
+            whileTap={{ scale: 0.92 }}
+            transition={TRANSITIONS.tap}
             onClick={() => apply(isMine ? null : type)}
-            aria-label={`${REACTION_LABELS[type]} (${localCounts[type]})`}
+            aria-label={`${REACTION_LABELS[type]} (${count})`}
             className={`inline-flex h-8 min-w-[44px] items-center gap-1 rounded-full border px-2.5 font-mono text-xs transition-colors ${
               isMine
                 ? 'border-brand-lime bg-brand-lime/10 text-brand-lime'
@@ -108,48 +113,68 @@ export function ReactionBar({ commentId, counts, viewerReaction, onUpdated }: Pr
             }`}
           >
             <Icon size={14} />
-            <span>{localCounts[type]}</span>
-          </button>
+            {/* Re-mount the count span on each value change so the
+                slide-up animation runs (otherwise React would just
+                update the text node in place with no visual cue). */}
+            <motion.span
+              key={count}
+              initial={{ y: 8, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              transition={TRANSITIONS.tap}
+            >
+              {count}
+            </motion.span>
+          </motion.button>
         );
       })}
-      <button
+      <motion.button
         ref={triggerRef}
         type="button"
+        whileTap={{ scale: 0.92 }}
+        transition={TRANSITIONS.tap}
         onClick={() => setPopoverOpen((v) => !v)}
         aria-label="Add reaction"
         className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-border bg-brand-surfaceElev font-mono text-sm text-brand-textSecondary hover:border-brand-textPrimary hover:text-brand-textPrimary"
       >
         +
-      </button>
-      {popoverOpen ? (
-        <div
-          ref={popoverRef}
-          // Anchor ABOVE the bar (`bottom-10`) so the popover doesn't
-          // extend into the next comment row or get clipped by the
-          // chat list's overflow scroll. With ~36px popover height +
-          // 4px gap, sits comfortably above the trigger button.
-          className="absolute left-0 bottom-10 z-20 flex gap-1 rounded-lg border border-border bg-brand-surfaceElev p-1.5 shadow-lg"
-        >
-          {REACTION_ORDER.map((type) => {
-            const Icon = REACTION_ICONS[type];
-            const isMine = localViewer === type;
-            return (
-              <button
-                key={type}
-                type="button"
-                title={REACTION_LABELS[type]}
-                aria-label={REACTION_LABELS[type]}
-                onClick={() => apply(isMine ? null : type)}
-                className={`inline-flex h-9 w-9 items-center justify-center rounded-md transition-colors ${
-                  isMine ? 'bg-brand-lime/20 ring-1 ring-brand-lime' : 'hover:bg-brand-surface'
-                }`}
-              >
-                <Icon size={20} />
-              </button>
-            );
-          })}
-        </div>
-      ) : null}
+      </motion.button>
+      <AnimatePresence>
+        {popoverOpen ? (
+          <motion.div
+            ref={popoverRef}
+            initial={{ opacity: 0, scale: 0.95, y: -4 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.95, y: -4 }}
+            transition={TRANSITIONS.dropdown}
+            // Anchor ABOVE the bar (`bottom-10`) so the popover doesn't
+            // extend into the next comment row or get clipped by the
+            // chat list's overflow scroll. With ~36px popover height +
+            // 4px gap, sits comfortably above the trigger button.
+            className="absolute left-0 bottom-10 z-20 flex gap-1 rounded-lg border border-border bg-brand-surfaceElev p-1.5 shadow-lg"
+          >
+            {REACTION_ORDER.map((type) => {
+              const Icon = REACTION_ICONS[type];
+              const isMine = localViewer === type;
+              return (
+                <motion.button
+                  key={type}
+                  type="button"
+                  whileTap={{ scale: 0.92 }}
+                  transition={TRANSITIONS.tap}
+                  title={REACTION_LABELS[type]}
+                  aria-label={REACTION_LABELS[type]}
+                  onClick={() => apply(isMine ? null : type)}
+                  className={`inline-flex h-9 w-9 items-center justify-center rounded-md transition-colors ${
+                    isMine ? 'bg-brand-lime/20 ring-1 ring-brand-lime' : 'hover:bg-brand-surface'
+                  }`}
+                >
+                  <Icon size={20} />
+                </motion.button>
+              );
+            })}
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
     </div>
   );
 }

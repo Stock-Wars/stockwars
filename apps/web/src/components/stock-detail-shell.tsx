@@ -1,15 +1,29 @@
 'use client';
 
+import { StockPageSkeleton } from '@/app/(app)/s/[ticker]/_skeletons/stock-page-skeleton';
+import { useAppPromo } from '@/components/app-promo/AppPromoProvider';
+import { EquippedBadge } from '@/components/badges/EquippedBadge';
+import { StyledUsername } from '@/components/cosmetics/StyledUsername';
+import { VerifiedCheckmark } from '@/components/cosmetics/VerifiedCheckmark';
 import { InfoTooltip } from '@/components/info-tooltip';
+import { useOnboarding } from '@/components/onboarding/OnboardingProvider';
+import { WelcomeStockModal } from '@/components/onboarding/WelcomeStockModal';
+import { ReportButton } from '@/components/reports/ReportButton';
 import { ShareButton } from '@/components/sharing/ShareButton';
+import { useAppSession } from '@/components/shell/AppSessionProvider';
+import { usePageTitle } from '@/components/shell/PageHeaderContext';
 import { StockChart } from '@/components/stock-chart';
 import { StockComments } from '@/components/stock-comments';
+import { StockImage, stockNameColor } from '@/components/stocks/StockImage';
 import { LikeButton } from '@/components/stocks/like-button';
+import { stockNameFontClass } from '@/components/stocks/stock-name-font';
 import { WinShareModal } from '@/components/trades/WinShareModal';
 import { Button } from '@/components/ui/button';
 import { type StockUpdatePayload, useStockLive } from '@/hooks/use-stock-live';
+import { DURATIONS, EASES } from '@/lib/motion';
 import { siteOrigin } from '@/lib/site-origin';
 import { useAuthedApi } from '@/lib/use-authed-api';
+import { cn } from '@/lib/utils';
 import { useAuth } from '@clerk/nextjs';
 import {
   ApiError,
@@ -23,8 +37,6 @@ import {
 } from '@stockwars/api-client';
 import {
   CREATOR_INITIAL_BUYIN_CENTS,
-  CREATOR_MAX_HOLD_PCT,
-  TOTAL_SUPPLY,
   TRADING_FEE_PCT,
   cashForBuyShares,
   cashForShares,
@@ -32,31 +44,73 @@ import {
   priceCentiCents,
   sharesForCash,
 } from '@stockwars/config';
-import { Eye } from 'lucide-react';
-import { useRouter } from 'next/navigation';
+import { AnimatePresence, motion } from 'framer-motion';
+import { Eye, Pencil } from 'lucide-react';
+import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 const RECENT_TRADES_CAP = 50;
 
 type LoadState =
   | { kind: 'loading' }
-  | { kind: 'ready'; detail: StockDetailResponse; cashBalanceCents: string }
+  | { kind: 'ready'; detail: StockDetailResponse }
   | { kind: 'not_found' }
   | { kind: 'error'; message: string };
 
 export function StockDetailShell({ ticker }: { ticker: string }) {
+  usePageTitle(`$${ticker}`);
   const { isLoaded, isSignedIn } = useAuth();
   const router = useRouter();
   const api = useAuthedApi();
+  // Onboarding hand-off: stock-create-form sets `?welcome=1` when the
+  // create flow came out of the tutorial. The flag drives the
+  // first-stock confetti modal exactly once — `WelcomeStockModal`
+  // clears the query param on mount so a refresh / back nav won't
+  // re-open it.
+  const searchParams = useSearchParams();
+  const welcomeMode = searchParams?.get('welcome') === '1';
+  // Advance the guided tour from "pick a stock" → "type how much to
+  // buy" the instant we mount any stock-detail page. The tour might
+  // not be active for this user; `advance` is forward-only + no-op
+  // when we're already past `buy-amount`, so the call is safe to
+  // fire unconditionally on mount.
+  const shellOnboarding = useOnboarding();
+  useEffect(() => {
+    shellOnboarding.advance('buy-amount');
+  }, [shellOnboarding.advance]);
+  // Single source of truth for cash + net worth comes from
+  // AppSessionProvider. Reading it here (instead of the prior local
+  // api.portfolio() fetch) collapses what used to be two parallel
+  // portfolio round-trips per shell reload into one — and keeps the
+  // global top bar in sync with whatever balance the trade panel sees
+  // (perf-findings.md finding #3).
+  //
+  // Destructure the function — useAppSession() returns a fresh wrapper
+  // object on every provider state change, but the inner `reload` is
+  // memoized with a stable identity. Depending on the wrapper would
+  // re-trigger this shell's mount effect on every chrome refresh.
+  const session = useAppSession();
+  const sessionReload = session.reload;
+  const sessionCashBalanceCents =
+    session.state.kind === 'ready' ? session.state.portfolio.cashBalanceCents : null;
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
+  // Postgres user id — needed to gate the creator-only Edit branding
+  // affordance. We don't bundle it into the shared LoadState because
+  // it's stable across stock loads (same viewer); refetching every
+  // ticker change would be wasted.
+  const [viewerUserId, setViewerUserId] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
     try {
-      const [detail, portfolio] = await Promise.all([
-        api.getStockByTicker(ticker),
-        api.portfolio(),
-      ]);
-      setState({ kind: 'ready', detail, cashBalanceCents: portfolio.cashBalanceCents });
+      // One stock-detail fetch + one session refresh. The session
+      // refresh repopulates me + portfolio in AppSessionProvider, which
+      // drives both the chrome (top bar cash + net worth) and the
+      // trade panel's cashBalanceCents prop below. sessionReload
+      // swallows its own errors so a transient chrome-refresh failure
+      // doesn't get mistaken for a stock-detail load failure.
+      const [detail] = await Promise.all([api.getStockByTicker(ticker), sessionReload()]);
+      setState({ kind: 'ready', detail });
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
         setState({ kind: 'not_found' });
@@ -64,7 +118,7 @@ export function StockDetailShell({ ticker }: { ticker: string }) {
         setState({ kind: 'error', message: 'Could not load stock.' });
       }
     }
-  }, [api, ticker]);
+  }, [api, ticker, sessionReload]);
 
   useEffect(() => {
     if (!isLoaded) return;
@@ -76,6 +130,24 @@ export function StockDetailShell({ ticker }: { ticker: string }) {
     reload();
   }, [isLoaded, isSignedIn, reload, router]);
 
+  // Fetch the Postgres user id once on sign-in. Used to gate the
+  // creator-only Edit branding link rendered alongside Share / Report.
+  useEffect(() => {
+    if (!isLoaded || !isSignedIn) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await api.me();
+        if (!cancelled) setViewerUserId(res.user.id);
+      } catch {
+        if (!cancelled) setViewerUserId(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [api, isLoaded, isSignedIn]);
+
   // ALL hooks must run before ANY early return — otherwise React sees a
   // different hook count between the first (loading) render and the first
   // ready render and throws "Rendered more hooks than during the previous
@@ -84,6 +156,16 @@ export function StockDetailShell({ ticker }: { ticker: string }) {
   const stockIdForSession = state.kind === 'ready' ? state.detail.stock.id : '';
   const priceCentiForSession = state.kind === 'ready' ? state.detail.stock.priceCentiCents : '0';
   const sessionStart = useSessionStartPrice(stockIdForSession, priceCentiForSession);
+
+  // Bumps every time the live price changes — re-mounts the price
+  // <motion.span> below so the lime → white flash replays. Resets
+  // implicitly when the user navigates between stocks because the
+  // whole shell unmounts.
+  const [priceTickKey, setPriceTickKey] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: priceCentiForSession is an intentional trigger that re-mounts the price flash on each tick
+  useEffect(() => {
+    setPriceTickKey((k) => k + 1);
+  }, [priceCentiForSession]);
 
   const liveStockId = state.kind === 'ready' ? state.detail.stock.id : null;
   const onLiveUpdate = useCallback((payload: StockUpdatePayload) => {
@@ -130,8 +212,7 @@ export function StockDetailShell({ ticker }: { ticker: string }) {
     };
   }, [api, liveStockId]);
 
-  if (state.kind === 'loading')
-    return <p className="text-brand-textSecondary">Loading {ticker}…</p>;
+  if (state.kind === 'loading') return <StockPageSkeleton />;
   if (state.kind === 'error') return <p className="text-brand-down">{state.message}</p>;
   if (state.kind === 'not_found')
     return (
@@ -141,7 +222,13 @@ export function StockDetailShell({ ticker }: { ticker: string }) {
       </div>
     );
 
-  const { detail, cashBalanceCents } = state;
+  const { detail } = state;
+  // cashBalanceCents flows from the session context. If the session
+  // hasn't reported a portfolio yet (transitional state during initial
+  // bootstrap), fall back to "0" — the trade panel disables Buy when
+  // it sees zero cash anyway, and the value will refresh as soon as
+  // the session reload completes.
+  const cashBalanceCents = sessionCashBalanceCents ?? '0';
   const {
     stock,
     topHolders,
@@ -155,71 +242,184 @@ export function StockDetailShell({ ticker }: { ticker: string }) {
   } = detail;
 
   return (
-    <div className="grid gap-8 lg:grid-cols-[2fr_1fr]">
-      <section>
-        <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <p className="font-mono text-xs uppercase tracking-wider text-brand-textSecondary">
-              {stock.status === 'LISTED' ? 'Listed' : 'Active'}
-              {creator ? ` · by @${creator.username}` : ''}
-            </p>
-            {/* Display name is the meme — pump.fun-style hero. Ticker drops to a
-                secondary mono label so the URL/ticker still feels grounded. */}
-            <h1 className="font-display text-5xl font-bold text-brand-textPrimary">
-              {stock.displayName}
-            </h1>
-            <div className="flex flex-wrap items-center gap-2">
-              <p className="font-mono text-sm text-brand-textSecondary">${stock.ticker}</p>
-              {isTrending ? (
-                <span className="rounded-full border border-brand-lime/30 bg-brand-lime/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-brand-lime">
-                  Trending
-                </span>
-              ) : null}
-              <LikeButton
-                stockId={stock.id}
-                liked={viewerLiked}
-                count={stock.likeCount}
-                onUpdated={({ liked, count }) =>
-                  setState((prev) =>
-                    prev.kind === 'ready'
-                      ? {
-                          ...prev,
-                          detail: {
-                            ...prev.detail,
-                            viewerLiked: liked,
-                            stock: { ...prev.detail.stock, likeCount: count },
-                          },
-                        }
-                      : prev,
-                  )
-                }
-              />
-              <span className="inline-flex items-center gap-1 font-mono text-[11px] text-brand-textSecondary">
-                <Eye size={12} strokeWidth={2.25} />
-                {stock.viewerCount}
-              </span>
-            </div>
-            {stock.description ? (
-              <p className="mt-2 max-w-xl text-sm text-brand-textSecondary">{stock.description}</p>
-            ) : null}
-          </div>
-          <div className="flex flex-col items-end gap-2 text-right">
-            <ShareButton
-              size="sm"
-              anchor="right"
-              message={{
-                context: 'stock',
-                data: {
-                  ticker: stock.ticker,
-                  name: stock.displayName,
-                  change24hBps: Math.round(priceChangePct * 100),
-                  url: `${siteOrigin()}/s/${encodeURIComponent(stock.ticker)}`,
-                },
-              }}
+    // Layout grid:
+    //   - Mobile (single column DOM order): hero → chart → trade panel
+    //     → stats → listing → comments → top holders → recent trades.
+    //     Buy/sell sits directly under the chart so the most-used
+    //     surface is reachable in a single thumb scroll.
+    //   - Desktop (2fr / 1fr two-column):
+    //       Row 1, full width: hero (image + name + ticker + price)
+    //       Row 2, col 1: chart
+    //       Row 2, col 2: trade panel + stats + listing (flush with
+    //         the top of the chart, not the top of the hero — keeps
+    //         the chart and the action surface eye-aligned)
+    //       Row 3, col 1: comments + top holders + recent trades
+    //
+    // Placement uses explicit `lg:row-start` / `lg:col-start` so the
+    // mobile DOM order doubles as the canonical reading order — no
+    // duplicated subtrees, no `hidden lg:block` toggles.
+    <div className="grid gap-6 lg:grid-cols-[2fr_1fr] lg:items-start lg:gap-8">
+      {welcomeMode ? <WelcomeStockModal detail={detail} /> : null}
+      {/* HERO — full width on desktop, top of stack on mobile.
+          Image on the left, identity (name/ticker/likes/views) in the
+          middle, price + share/report on the right. */}
+      <div className="lg:col-span-2 lg:col-start-1 lg:row-start-1">
+        {/* Hero on mobile stacks vertically: identity row (image +
+            name/ticker/badges) on top, price block below at full
+            width. On `sm:` and up the two groups sit side-by-side
+            with the price block right-aligned. The flex-col → flex-row
+            switch is the cleanest way to give each section room to
+            breathe on a narrow viewport without duplicating subtrees. */}
+        <div className="flex flex-col gap-4 sm:flex-row sm:flex-wrap sm:items-start sm:gap-6">
+          <div className="flex min-w-0 items-start gap-4 sm:flex-1">
+            <StockImage
+              ticker={stock.ticker}
+              customImageUrl={stock.customImageUrl}
+              customColorPrimary={stock.customColorPrimary}
+              customColorAccent={stock.customColorAccent}
+              size={80}
+              className="shrink-0"
             />
-            <div className="font-mono text-4xl text-brand-lime">
-              {formatPrice(stock.priceCentiCents)}
+            <div className="min-w-0 flex-1">
+              <p className="flex flex-wrap items-center gap-1 font-mono text-xs uppercase tracking-wider text-brand-textSecondary">
+                <span>{stock.status === 'LISTED' ? 'Listed' : 'Active'}</span>
+                {creator ? (
+                  <>
+                    <span>· by</span>
+                    <Link
+                      href={`/u/${encodeURIComponent(creator.username)}`}
+                      className="inline-flex items-center gap-1 hover:text-brand-lime"
+                    >
+                      <StyledUsername
+                        username={creator.username}
+                        color={creator.vipUsernameColor}
+                        glow={creator.vipUsernameGlow}
+                        profileImageUrl={creator.profileImageUrl}
+                        mono
+                      />
+                      <EquippedBadge tier={creator.effectiveBadge} size="medium" />
+                    </Link>
+                  </>
+                ) : null}
+              </p>
+              {/* Display name is the meme — pump.fun-style hero. Ticker drops to a
+                  secondary mono label so the URL/ticker still feels grounded.
+                  When a custom font cosmetic is set, it overrides the default
+                  display font for this name only. When a custom image is
+                  uploaded, the picked palette's primary color tints this text. */}
+              <h1
+                className={cn(
+                  'text-3xl font-bold text-brand-textPrimary sm:text-5xl',
+                  stockNameFontClass(stock.customGlyphId),
+                )}
+                style={{
+                  color:
+                    stockNameColor({
+                      customImageUrl: stock.customImageUrl,
+                      customColorPrimary: stock.customColorPrimary,
+                      customColorAccent: stock.customColorAccent,
+                    }) ?? undefined,
+                }}
+              >
+                {stock.displayName}
+              </h1>
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="inline-flex items-center gap-1 font-mono text-sm text-brand-textSecondary">
+                  ${stock.ticker}
+                  {stock.isVerified ? <VerifiedCheckmark size={22} /> : null}
+                </p>
+                {isTrending ? (
+                  <span className="rounded-full border border-brand-lime/30 bg-brand-lime/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-brand-lime">
+                    Trending
+                  </span>
+                ) : null}
+                <LikeButton
+                  stockId={stock.id}
+                  liked={viewerLiked}
+                  count={stock.likeCount}
+                  onUpdated={({ liked, count }) =>
+                    setState((prev) =>
+                      prev.kind === 'ready'
+                        ? {
+                            ...prev,
+                            detail: {
+                              ...prev.detail,
+                              viewerLiked: liked,
+                              stock: { ...prev.detail.stock, likeCount: count },
+                            },
+                          }
+                        : prev,
+                    )
+                  }
+                />
+                <span className="inline-flex items-center gap-1 font-mono text-[11px] text-brand-textSecondary">
+                  <Eye size={12} strokeWidth={2.25} />
+                  {stock.viewerCount}
+                </span>
+              </div>
+              {stock.description ? (
+                <p className="mt-2 max-w-xl text-sm text-brand-textSecondary">
+                  {stock.description}
+                </p>
+              ) : null}
+              {stock.customDescription ? (
+                <p className="mt-2 max-w-xl text-sm text-brand-textPrimary">
+                  {stock.customDescription}
+                </p>
+              ) : null}
             </div>
+          </div>
+          <div className="flex flex-col items-start gap-2 text-left sm:items-end sm:text-right">
+            <div className="flex items-center gap-2">
+              {/* Creator-only edit affordance — opens the branding
+                  page where image upload, color, display-name font,
+                  description, and the verified-tick toggle live.
+                  Visible to the creator regardless of VIP status; the
+                  page itself upsells on entry if VIP has lapsed. */}
+              {viewerUserId && viewerUserId === stock.creatorId ? (
+                <Link
+                  href={`/s/${encodeURIComponent(stock.ticker)}/edit`}
+                  className="inline-flex items-center gap-1 rounded-full border border-brand-lime/40 bg-brand-lime/10 px-3 py-1 font-mono text-[11px] uppercase tracking-wider text-brand-lime hover:bg-brand-lime/20"
+                  aria-label="Edit branding"
+                >
+                  <Pencil size={12} strokeWidth={2.25} />
+                  Edit
+                </Link>
+              ) : null}
+              <ShareButton
+                size="sm"
+                anchor="right"
+                message={{
+                  context: 'stock',
+                  data: {
+                    ticker: stock.ticker,
+                    name: stock.displayName,
+                    change24hBps: Math.round(priceChangePct * 100),
+                    url: `${siteOrigin()}/s/${encodeURIComponent(stock.ticker)}`,
+                  },
+                }}
+              />
+              <ReportButton
+                size="sm"
+                targetType="STOCK"
+                targetId={stock.id}
+                targetLabel={`$${stock.ticker} — ${stock.displayName}`}
+              />
+            </div>
+            {/* Price tick flash: each new live price re-mounts this
+                span (via `key={priceTickKey}`) so the color animation
+                runs again — flashes white briefly, settles to lime.
+                Resting color stays brand-lime; the animation is the
+                cue, not the resting state. */}
+            <motion.div
+              key={priceTickKey}
+              initial={{ color: '#FFFFFF' }}
+              animate={{ color: '#C4FF00' }}
+              transition={{ duration: DURATIONS.slow, ease: EASES.standard }}
+              className="font-mono text-4xl"
+            >
+              {formatPrice(stock.priceCentiCents)}
+            </motion.div>
             <ChangeBadge pct={priceChangePct} window={priceChangeWindow} />
             <SessionDelta
               startPriceCentiCents={sessionStart.price}
@@ -228,16 +428,23 @@ export function StockDetailShell({ ticker }: { ticker: string }) {
             />
           </div>
         </div>
+      </div>
 
-        <div className="mb-6">
-          <StockChart stockId={stock.id} ticker={stock.ticker} />
-        </div>
+      {/* CHART — left column row 2 on desktop, under hero on mobile.
+          `data-tour="view-candle"` is the spotlight target for the
+          post-buy tour step ("look at the candle you just made"). */}
+      <div className="lg:col-start-1 lg:row-start-2" data-tour="view-candle">
+        <StockChart stockId={stock.id} ticker={stock.ticker} />
+      </div>
 
-        <div className="mb-6">
-          <StockComments stockId={stock.id} />
-        </div>
+      {/* RIGHT-SIDE STACK — trade panel, then stats, then listing
+          progress. Sits in row 2 col 2 so its top edge is flush with
+          the chart, not the hero. On mobile lands directly under the
+          chart, the most-used surface after price-checking. */}
+      <aside className="space-y-4 lg:col-start-2 lg:row-start-2">
+        <TradePanel detail={detail} cashBalanceCents={cashBalanceCents} onTraded={reload} />
 
-        <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3">
           <Stat
             label="Market cap"
             value={formatDollars(stock.marketCapCents, { compact: true })}
@@ -257,7 +464,7 @@ export function StockDetailShell({ ticker }: { ticker: string }) {
         </div>
 
         {stock.status !== 'LISTED' ? (
-          <div className="mb-6 rounded-2xl border border-border bg-brand-surface p-5">
+          <div className="rounded-2xl border border-border bg-brand-surface p-5">
             <div className="mb-2 flex items-center justify-between font-mono text-xs uppercase tracking-wider text-brand-textSecondary">
               <span className="inline-flex items-center gap-1">
                 Listing progress
@@ -277,8 +484,15 @@ export function StockDetailShell({ ticker }: { ticker: string }) {
             </div>
           </div>
         ) : null}
+      </aside>
 
-        <div className="mb-8 rounded-2xl border border-border bg-brand-surface p-5">
+      {/* BELOW — comments, top holders, recent trades. Desktop puts
+          these in the left column under the chart; mobile reads them
+          last in the stack. */}
+      <div className="space-y-6 lg:col-start-1 lg:row-start-3">
+        <StockComments stockId={stock.id} />
+
+        <div className="rounded-2xl border border-border bg-brand-surface p-5">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="font-display text-lg text-brand-textPrimary">Top holders</h2>
             {concentrationWarning ? (
@@ -300,14 +514,24 @@ export function StockDetailShell({ ticker }: { ticker: string }) {
                     key={h.userId}
                     className="flex items-center justify-between font-mono text-sm"
                   >
-                    <span className="text-brand-textPrimary">
-                      @{h.username}
+                    <Link
+                      href={`/u/${encodeURIComponent(h.username)}`}
+                      className="inline-flex flex-wrap items-center gap-1.5 text-brand-textPrimary hover:text-brand-lime"
+                    >
+                      <StyledUsername
+                        username={h.username}
+                        color={h.vipUsernameColor}
+                        glow={h.vipUsernameGlow}
+                        profileImageUrl={h.profileImageUrl}
+                        mono
+                      />
+                      <EquippedBadge tier={h.effectiveBadge} size="small" />
                       {h.isCreator ? (
-                        <span className="ml-2 rounded-full bg-brand-gold/20 px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-brand-gold">
+                        <span className="ml-1 rounded-full bg-brand-gold/20 px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-brand-gold">
                           Creator
                         </span>
                       ) : null}
-                    </span>
+                    </Link>
                     <span className="text-brand-textSecondary">
                       {formatPctOfSupply(h.pctOfSupply)}
                     </span>
@@ -334,7 +558,12 @@ export function StockDetailShell({ ticker }: { ticker: string }) {
                     className="flex items-center justify-between py-2 font-mono text-sm"
                   >
                     <span className="text-brand-textPrimary">
-                      @{t.username}
+                      <Link
+                        href={`/u/${encodeURIComponent(t.username)}`}
+                        className="hover:text-brand-lime"
+                      >
+                        @{t.username}
+                      </Link>
                       <span
                         className={`ml-2 rounded px-1.5 py-0.5 text-[10px] uppercase tracking-wider ${
                           t.type === 'BUY'
@@ -352,11 +581,7 @@ export function StockDetailShell({ ticker }: { ticker: string }) {
             </div>
           )}
         </div>
-      </section>
-
-      <aside>
-        <TradePanel detail={detail} cashBalanceCents={cashBalanceCents} onTraded={reload} />
-      </aside>
+      </div>
     </div>
   );
 }
@@ -481,12 +706,8 @@ function friendlyTradeError(status: number, body: TradeErrorBody | null): string
       return body.maxSellableCents
         ? `You can only sell up to ${formatDollars(body.maxSellableCents)} right now.`
         : (body.message ?? 'You cannot sell that much right now.');
-    case 'daily_extraction_exceeded':
-      return body.message ?? "You've hit today's $25,000 sell cap. Try again tomorrow.";
     case 'min_trade_below':
       return 'Minimum trade is $1.00.';
-    case 'creator_cap_exceeded':
-      return body.message ?? 'Creators cannot hold more than 30% of their own stock.';
     case 'insufficient_holding':
       return "You don't have enough shares to sell that.";
     case 'stock_not_tradable':
@@ -546,16 +767,46 @@ function feeOnGross(grossCents: bigint): bigint {
   return (grossCents * FEE_BPS + 9_999n) / 10_000n;
 }
 
-function creatorRoomShares(
-  stock: StockDetailResponse['stock'],
-  viewerUserId: string | undefined,
-): bigint | null {
-  // Returns the additional shares the viewer (if creator) can still buy
-  // before hitting the 30% cap. Null if the viewer isn't the creator.
-  if (!viewerUserId || stock.creatorId !== viewerUserId) return null;
-  const cap = (TOTAL_SUPPLY * BigInt(Math.round(CREATOR_MAX_HOLD_PCT * 10_000))) / 10_000n;
-  // No way to know existing shares without holding info; caller passes that.
-  return cap;
+/**
+ * Phase 4a optimistic-UI helper: predict the cash-balance delta the
+ * server is about to apply for a trade with the given inputs, so the
+ * TradePanel can patch AppSessionProvider's portfolio snapshot the
+ * instant the user clicks Buy/Sell.
+ *
+ * Math mirrors the server (`apps/api/src/services/trades.ts`):
+ *   BUY cash-mode:  amount = total spend (cash + fee). delta = -amount.
+ *   BUY shares-mode: cash = cashForBuyShares; fee = ceil(cash * bps);
+ *                    delta = -(cash + fee).
+ *   SELL cash-mode: amount = target NET credit. delta ≈ +amount
+ *                   (the server's binary search may overshoot by a
+ *                   penny or two; reload reconciles).
+ *   SELL shares-mode: gross = cashForShares; fee = ceil(gross * bps);
+ *                     delta = +(gross - fee).
+ *
+ * Uses the public 3% fee rate. VIPs pay 1%; we accept that the
+ * optimistic balance is ~2% off the canonical for the ~370ms window
+ * until session.reload lands the real numbers. That drift is invisible
+ * compared to the perceived-latency win.
+ */
+function predictCashDelta(args: {
+  side: 'buy' | 'sell';
+  mode: TradeMode;
+  amount: bigint;
+  cashIn: bigint;
+  sharesOut: bigint;
+}): bigint {
+  const { side, mode, amount, cashIn, sharesOut } = args;
+  if (side === 'buy') {
+    if (mode === 'cash') return -amount;
+    const cashCents = cashForBuyShares(cashIn, sharesOut, amount);
+    const fee = feeOnGross(cashCents);
+    return -(cashCents + fee);
+  }
+  // SELL
+  if (mode === 'cash') return amount;
+  const grossCashCents = cashForShares(cashIn, sharesOut, amount);
+  const fee = feeOnGross(grossCashCents);
+  return grossCashCents - fee;
 }
 
 function TradePanel({
@@ -568,6 +819,19 @@ function TradePanel({
   onTraded: () => Promise<void>;
 }) {
   const api = useAuthedApi();
+  // Phase 4a: optimistic UI. We patch the cash balance held by
+  // AppSessionProvider the instant the user submits, so the chrome
+  // (top bar) and this panel's `cashBalanceCents` prop both reflect
+  // the new value sub-50ms after click. The canonical state lands
+  // ~370ms later via `onTraded` (which triggers session.reload) and
+  // overwrites the optimistic patch.
+  const { applyOptimisticCashDelta } = useAppSession();
+  // Onboarding hand-off. The trade panel is where the BUY → SELL →
+  // CREATE arc happens; this hook lets us advance the tour as the
+  // user takes each real action (type amount, toggle SELL, type
+  // again, sell) so the tooltip follows them naturally.
+  const onboarding = useOnboarding();
+  const appPromo = useAppPromo();
   // Default to BUY — most common action and the spec calls it out explicitly.
   const [side, setSide] = useState<'buy' | 'sell'>('buy');
   const [mode, setMode] = useState<TradeMode>('cash');
@@ -594,10 +858,6 @@ function TradePanel({
   const stockCashIn = BigInt(detail.stock.cashIn);
   const stockSharesOut = BigInt(detail.stock.sharesOut);
   const myShares = myHolding ? BigInt(myHolding.shares) : 0n;
-  const myUserId = myHolding?.userId; // present iff viewer holds anything
-
-  const isCreator = myUserId !== undefined && detail.stock.creatorId === myUserId;
-  const creatorMaxShares = isCreator ? creatorRoomShares(detail.stock, myUserId) : null;
 
   const maxValue = useMemo(
     () =>
@@ -608,10 +868,8 @@ function TradePanel({
         cashIn: stockCashIn,
         sharesOut: stockSharesOut,
         myShares,
-        isCreator,
-        creatorCapShares: creatorMaxShares,
       }),
-    [side, mode, cashBigInt, stockCashIn, stockSharesOut, myShares, isCreator, creatorMaxShares],
+    [side, mode, cashBigInt, stockCashIn, stockSharesOut, myShares],
   );
 
   const maxAmountLabel = formatMaxAmount(side, mode, maxValue);
@@ -634,6 +892,12 @@ function TradePanel({
     if (!Number.isFinite(n) || n <= 0) return null;
     return BigInt(Math.round(n * 100));
   }, [input, mode]);
+
+  // Tour transitions for the buy-amount and view-candle steps are
+  // driven by an explicit OK button on the floating tooltip, not by
+  // keystrokes — keystroke auto-advance felt accidental ("did I do
+  // something wrong?") and broke the user's mental model of "I'm
+  // typing, the tour is waiting." See OnboardingTooltip.
 
   const sharesAmount = useMemo(() => {
     if (mode !== 'shares') return null;
@@ -661,13 +925,51 @@ function TradePanel({
     setBusy(true);
     setError(null);
     setMaxSellableCents(null);
+    // Phase 1 perf investigation: three measure spans across the trade flow.
+    // Marks are namespaced with a random tag so concurrent submits (Strict
+    // Mode double-fires, rage-clicks) don't blow away each other's marks.
+    const perfTag = `trade-${crypto.randomUUID().slice(0, 8)}`;
+    const markClick = `${perfTag}:click`;
+    const markOptimistic = `${perfTag}:optimistic`;
+    const markRequest = `${perfTag}:request`;
+    const markResponse = `${perfTag}:response`;
+    const markReflected = `${perfTag}:reflected`;
+    performance.mark(markClick);
+
+    const amount = mode === 'cash' ? amountCents : sharesAmount;
+    if (amount == null) {
+      setBusy(false);
+      return;
+    }
+
+    // Phase 4a: predict the cash delta the server will apply and patch
+    // the AppSessionProvider snapshot immediately. The session reload
+    // that runs after the API response will overwrite this with the
+    // canonical value (or revert it on error). Predictions:
+    //   - BUY cash-mode: amount IS the total spend incl. fee → delta = -amount.
+    //   - BUY shares-mode: cashCents = cashForBuyShares; fee = round-up; delta = -(cashCents + fee).
+    //   - SELL cash-mode: amount IS the target NET credit → delta ≈ +amount.
+    //   - SELL shares-mode: grossCents = cashForShares; fee on gross; delta = +(gross - fee).
+    // VIP users pay a 1% fee; we use the public 3% rate in the prediction.
+    // Worst case the optimistic balance is ~2% off the canonical for VIPs
+    // for the ~370ms window until reload reconciles. Acceptable drift.
+    const predictedCashDelta = predictCashDelta({
+      side,
+      mode,
+      amount,
+      cashIn: stockCashIn,
+      sharesOut: stockSharesOut,
+    });
+    applyOptimisticCashDelta(predictedCashDelta);
+    let optimisticApplied = true;
+    performance.mark(markOptimistic);
+
     try {
-      const amount = mode === 'cash' ? amountCents : sharesAmount;
-      if (amount == null) return;
       // Fresh idempotency key per submit attempt — Strict Mode double-fires
       // and rage-clicks both produce the same key within a render, so the
       // server dedupes via Trade.id.
       const idempotencyKey = crypto.randomUUID();
+      performance.mark(markRequest);
       const res =
         side === 'buy'
           ? await api.buyStock(detail.stock.id, {
@@ -680,6 +982,7 @@ function TradePanel({
               amount: amount.toString(),
               idempotencyKey,
             });
+      performance.mark(markResponse);
       setLast(res);
       setInput('');
       if (res.winShareEligible && res.realizedPnlCents) {
@@ -689,6 +992,21 @@ function TradePanel({
           profitCents: BigInt(res.realizedPnlCents),
         });
       }
+      // Advance the in-app guided tour after a successful BUY → the
+      // "look at the candle you just made" step. From there the user
+      // hits OK on the tooltip and lands on `create`. `advance` is
+      // forward-only and idempotent, so repeat trades after the tour
+      // finishes (or sell trades) are no-ops.
+      if (side === 'buy') onboarding.advance('view-candle');
+      // "Get the app" interstitial — fires once per browser, on the
+      // first successful trade of any side. The provider gates
+      // re-fires via localStorage so repeat traders aren't pestered.
+      appPromo.triggerModal('first_trade');
+      // sessionReload (inside onTraded) overwrites the optimistic patch
+      // with the canonical balance. We mark `optimisticApplied = false`
+      // so the catch-block-revert below doesn't double-revert if a
+      // post-reload error is thrown.
+      optimisticApplied = false;
       // Phase 3.0: the WebSocket broadcast updates everyone (including the
       // trader) live, so we no longer need the server-component round-trip
       // from router.refresh(). The local reload below still runs to refresh
@@ -696,7 +1014,57 @@ function TradePanel({
       // carry. The session delta anchor persists across this re-render
       // because useSessionStartPrice keys on stockId.
       await onTraded();
+      performance.mark(markReflected);
+      const clickToOptimistic = performance.measure(
+        `${perfTag}:click-to-optimistic`,
+        markClick,
+        markOptimistic,
+      );
+      const clickToRequest = performance.measure(
+        `${perfTag}:click-to-request`,
+        markClick,
+        markRequest,
+      );
+      const requestToResponse = performance.measure(
+        `${perfTag}:request-to-response`,
+        markRequest,
+        markResponse,
+      );
+      const responseToReflected = performance.measure(
+        `${perfTag}:response-to-reflected`,
+        markResponse,
+        markReflected,
+      );
+      const total = performance.measure(`${perfTag}:total`, markClick, markReflected);
+      // Single grouped log per trade — JSON-stringified so console-text
+      // copy/paste keeps the values (a bare object renders as "Object"
+      // when you copy the console as text). The surrounding marks +
+      // measures are still in the Performance buffer for DevTools to
+      // pick up by name.
+      // `clickToOptimisticMs` is the new perceived-latency number after
+      // Phase 4a — sub-frame in the common case.
+      // eslint-disable-next-line no-console
+      console.log(
+        '[trade-perf-fe]',
+        JSON.stringify({
+          tradeId: res.trade.id,
+          side,
+          ticker: detail.stock.ticker,
+          clickToOptimisticMs: Math.round(clickToOptimistic.duration * 100) / 100,
+          clickToRequestMs: Math.round(clickToRequest.duration * 100) / 100,
+          requestToResponseMs: Math.round(requestToResponse.duration * 100) / 100,
+          responseToReflectedMs: Math.round(responseToReflected.duration * 100) / 100,
+          totalMs: Math.round(total.duration * 100) / 100,
+        }),
+      );
     } catch (err) {
+      // Roll back the optimistic cash patch. The inverse delta restores
+      // the prior cashBalance + netWorth in AppSessionProvider; the
+      // TradePanel's `last` is unchanged because we never wrote it.
+      if (optimisticApplied) {
+        applyOptimisticCashDelta(-predictedCashDelta);
+        optimisticApplied = false;
+      }
       if (err instanceof ApiError) {
         const body = err.body as TradeErrorBody | null;
         if (body?.error === 'INSUFFICIENT_SELLABLE_VALUE' && body.maxSellableCents) {
@@ -713,14 +1081,17 @@ function TradePanel({
 
   return (
     <div className="rounded-2xl border border-border bg-brand-surface p-5">
-      {winModal ? (
-        <WinShareModal
-          tradeId={winModal.tradeId}
-          ticker={winModal.ticker}
-          profitCents={winModal.profitCents}
-          onClose={() => setWinModal(null)}
-        />
-      ) : null}
+      <AnimatePresence>
+        {winModal ? (
+          <WinShareModal
+            key={winModal.tradeId}
+            tradeId={winModal.tradeId}
+            ticker={winModal.ticker}
+            profitCents={winModal.profitCents}
+            onClose={() => setWinModal(null)}
+          />
+        ) : null}
+      </AnimatePresence>
       <div className="mb-3 grid grid-cols-2 overflow-hidden rounded-md border border-border">
         {(['buy', 'sell'] as const).map((s) => (
           <button
@@ -728,15 +1099,33 @@ function TradePanel({
             type="button"
             onClick={() => setSide(s)}
             disabled={busy}
-            className={`py-2 font-display text-sm uppercase tracking-wider transition-colors disabled:opacity-50 ${
+            // No tour target on the side toggle anymore — the new-
+            // user tour is buy-only, so the SELL tab doesn't need to
+            // light up. Real users can still toggle it; just no
+            // spotlight follows them there.
+            className={`relative py-2 font-display text-sm uppercase tracking-wider transition-colors disabled:opacity-50 ${
               side === s
                 ? s === 'buy'
-                  ? 'bg-brand-up/20 text-brand-up'
-                  : 'bg-brand-down/20 text-brand-down'
-                : 'text-brand-textSecondary hover:bg-brand-surfaceElev'
+                  ? 'text-brand-up'
+                  : 'text-brand-down'
+                : 'text-brand-textSecondary hover:text-brand-textPrimary'
             }`}
           >
-            {s}
+            {/* Active-tab background slides between buy/sell with a
+                shared `layoutId`, so the switch reads as one
+                indicator moving rather than two backgrounds blinking.
+                Tinted green for buy, red for sell. */}
+            {side === s ? (
+              <motion.span
+                aria-hidden
+                layoutId="trade-side-indicator"
+                transition={{ duration: DURATIONS.fast, ease: EASES.standard }}
+                className={`absolute inset-0 ${
+                  s === 'buy' ? 'bg-brand-up/20' : 'bg-brand-down/20'
+                }`}
+              />
+            ) : null}
+            <span className="relative">{s}</span>
           </button>
         ))}
       </div>
@@ -753,13 +1142,21 @@ function TradePanel({
               setMaxSellableCents(null);
             }}
             disabled={busy}
-            className={`rounded py-1.5 uppercase tracking-wider disabled:opacity-50 ${
+            className={`relative rounded py-1.5 uppercase tracking-wider transition-colors disabled:opacity-50 ${
               mode === m
-                ? 'bg-brand-lime text-brand-midnight'
+                ? 'text-brand-midnight'
                 : 'text-brand-textSecondary hover:text-brand-textPrimary'
             }`}
           >
-            {m === 'cash' ? 'By dollars' : 'By shares'}
+            {mode === m ? (
+              <motion.span
+                aria-hidden
+                layoutId="trade-mode-indicator"
+                transition={{ duration: DURATIONS.fast, ease: EASES.standard }}
+                className="absolute inset-0 rounded bg-brand-lime"
+              />
+            ) : null}
+            <span className="relative">{m === 'cash' ? 'By dollars' : 'By shares'}</span>
           </button>
         ))}
       </div>
@@ -796,6 +1193,11 @@ function TradePanel({
             onChange={(e) => setInput(e.target.value)}
             placeholder={mode === 'cash' ? '50.00' : '1000'}
             disabled={busy}
+            // Spotlight target for the buy-amount tour step. Only
+            // pins to the input while the user is on the BUY side
+            // (the default and only tour side); the SELL side has
+            // no tour now.
+            data-tour={side === 'buy' ? 'buy-amount' : undefined}
             className="w-full rounded-md border border-border bg-brand-surfaceElev px-3 py-2 font-mono text-lg text-brand-textPrimary focus:border-brand-lime focus:outline-none disabled:opacity-60"
           />
           <p className="mt-2 font-mono text-xs text-brand-textSecondary">
@@ -803,7 +1205,17 @@ function TradePanel({
           </p>
         </div>
 
-        <Button type="submit" size="lg" disabled={submitDisabled} className="w-full font-display">
+        <Button
+          type="submit"
+          size="lg"
+          disabled={submitDisabled}
+          className="w-full font-display"
+          // Spotlight target for the guided tour. Only highlights
+          // the BUY button — the SELL flow was retired from the
+          // tour, so the data-tour attribute only attaches on the
+          // BUY side.
+          data-tour={side === 'buy' ? 'buy' : undefined}
+        >
           {busy
             ? 'Processing…'
             : side === 'buy'
@@ -865,36 +1277,21 @@ function computeMax(args: {
   cashIn: bigint;
   sharesOut: bigint;
   myShares: bigint;
-  isCreator: boolean;
-  /** Total creator cap in absolute shares — viewer is creator if non-null. */
-  creatorCapShares: bigint | null;
 }): bigint | null {
-  const { side, mode, cashBalanceCents, cashIn, sharesOut, myShares, isCreator, creatorCapShares } =
-    args;
+  const { side, mode, cashBalanceCents, cashIn, sharesOut, myShares } = args;
   if (side === 'buy') {
-    // Buy/by-dollars: the user's full cash balance, optionally capped by the
-    // additional cash needed to push a creator from current shares to the cap.
+    // Buy/by-dollars: the user's full cash balance, no further caps.
+    // The 30% creator hold cap was retired — pumping your own stock
+    // (and dumping it) is part of the game, not something to gate.
     if (mode === 'cash') {
       if (cashBalanceCents <= 0n) return 0n;
-      if (isCreator && creatorCapShares !== null) {
-        const remainingRoom = creatorCapShares - myShares;
-        if (remainingRoom <= 0n) return 0n;
-        const cashToCap = cashForBuyShares(cashIn, sharesOut, remainingRoom);
-        return cashBalanceCents < cashToCap ? cashBalanceCents : cashToCap;
-      }
       return cashBalanceCents;
     }
     // Buy/by-shares: max shares the cash balance can buy, net of fee.
     if (cashBalanceCents <= 0n) return 0n;
     // amount ≈ cash + ceil(cash * bps / 10000) → cash budget for the curve.
     const cashForCurve = (cashBalanceCents * 10_000n) / (10_000n + FEE_BPS);
-    let candidate = sharesForCash(cashIn, sharesOut, cashForCurve);
-    if (isCreator && creatorCapShares !== null) {
-      const remainingRoom = creatorCapShares - myShares;
-      if (remainingRoom <= 0n) return 0n;
-      if (candidate > remainingRoom) candidate = remainingRoom;
-    }
-    return candidate;
+    return sharesForCash(cashIn, sharesOut, cashForCurve);
   }
   // SELL side
   if (myShares <= 0n) return 0n;

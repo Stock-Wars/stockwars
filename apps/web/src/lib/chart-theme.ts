@@ -97,6 +97,29 @@ export const chartLayoutOptions: DeepPartial<LWChartOptions> = {
     lockVisibleTimeRangeOnResize: true,
     rightBarStaysOnScroll: true,
   },
+  // Touch ergonomics. Defaults swallow vertical drags inside the
+  // chart, which prevents the page from scrolling when a thumb lands
+  // on the chart on mobile. Disabling vertTouchDrag plus the matching
+  // `touch-action: pan-y` on the container hand vertical gestures
+  // back to the document while horizontal pans still steer the chart.
+  // Pinch zoom and kinetic horizontal scroll stay on so two-finger
+  // zoom + flick-to-pan feel native.
+  handleScroll: {
+    mouseWheel: true,
+    pressedMouseMove: true,
+    horzTouchDrag: true,
+    vertTouchDrag: false,
+  },
+  handleScale: {
+    mouseWheel: true,
+    pinch: true,
+    axisPressedMouseMove: { time: true, price: false },
+    axisDoubleClickReset: true,
+  },
+  kineticScroll: {
+    touch: true,
+    mouse: false,
+  },
 };
 
 /**

@@ -3,29 +3,66 @@
     "name": "Stock Wars",
     "slug": "stockwars",
     "version": "0.0.0",
-    "orientation": "portrait",
+    "orientation": "default",
     "userInterfaceStyle": "dark",
     "backgroundColor": "#0A0E1A",
     "newArchEnabled": true,
     "scheme": "stockwars",
     "icon": "./assets/icon.png",
     "ios": {
-      "supportsTablet": false,
+      "supportsTablet": true,
+      "requireFullScreen": false,
       "bundleIdentifier": "app.stockwars.mobile",
-      "icon": "./assets/icon.png"
+      "icon": "./assets/icon.png",
+      "associatedDomains": ["applinks:stockwars.app", "applinks:www.stockwars.app"],
+      "infoPlist": {
+        "LSApplicationQueriesSchemes": [
+          "twitter",
+          "whatsapp",
+          "tg",
+          "sms",
+          "mailto",
+          "instagram",
+          "instagram-stories",
+          "snapchat",
+          "tiktok",
+          "x"
+        ],
+        "NSContactsUsageDescription": "Stock Wars suggests stock names from your contacts so you can quickly create stocks of your friends. Names are only used locally on your device — nothing is uploaded."
+      }
     },
     "android": {
       "package": "app.stockwars.mobile",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#0A0E1A"
-      }
+      },
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
+            { "scheme": "https", "host": "stockwars.app" },
+            { "scheme": "https", "host": "www.stockwars.app" }
+          ],
+          "category": ["BROWSABLE", "DEFAULT"]
+        }
+      ]
     },
     "web": {
       "bundler": "metro",
       "favicon": "./assets/icon.png"
     },
-    "plugins": ["expo-router", "expo-secure-store"],
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      [
+        "expo-contacts",
+        {
+          "contactsPermission": "Stock Wars suggests stock names from your contacts so you can quickly create stocks of your friends. Names are only used locally on your device — nothing is uploaded."
+        }
+      ]
+    ],
     "extra": {
       "router": {
         "origin": false

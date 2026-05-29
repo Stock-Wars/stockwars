@@ -1,4 +1,5 @@
 import type { Prisma, ReactionType } from '@stockwars/db';
+import { trackEvent } from '../lib/analytics.js';
 import { prisma } from '../lib/prisma.js';
 import { broadcastNotificationNew } from '../sockets/broadcast.js';
 import { assertNotCommentBanned } from './comments.js';
@@ -106,6 +107,15 @@ export async function setReaction(args: {
   for (const p of pending) {
     broadcastNotificationNew(p.recipientUserId, p.notification);
   }
+  trackEvent({
+    userId: args.userId,
+    event: args.type === null ? 'reaction_removed' : 'reaction_added',
+    properties: {
+      reaction_type: args.type,
+      comment_id: args.commentId,
+      stock_id: result.stockId,
+    },
+  });
   return result;
 }
 

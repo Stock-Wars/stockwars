@@ -20,11 +20,16 @@
     "@stockwars/config": "workspace:*",
     "@stockwars/db": "workspace:*",
     "@stockwars/types": "workspace:*",
+    "@vercel/blob": "^2.3.3",
     "bad-words": "^4.0.0",
+    "compromise": "^14.15.0",
     "fastify": "5.1.0",
+    "fastify-raw-body": "5.0.0",
+    "posthog-node": "^5.33.0",
     "react": "18.3.1",
     "resend": "4.0.1",
     "socket.io": "4.8.1",
+    "stripe": "17.4.0",
     "zod": "3.23.8"
   },
   "devDependencies": {

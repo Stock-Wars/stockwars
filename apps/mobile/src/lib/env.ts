@@ -17,6 +17,16 @@ export const apiBaseUrl = readPublicEnv('EXPO_PUBLIC_API_URL') ?? 'http://localh
 
 export const clerkPublishableKey = readPublicEnv('EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY') ?? '';
 
+/**
+ * Stripe publishable key for the native PaymentSheet SDK. Falls
+ * back to the root `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` so a single
+ * .env at the monorepo root drives both web + mobile.
+ */
+export const stripePublishableKey =
+  readPublicEnv('EXPO_PUBLIC_STRIPE_PUBLISHABLE_KEY') ??
+  readPublicEnv('NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY') ??
+  '';
+
 export function requireClerkPublishableKey(): string {
   if (!clerkPublishableKey) {
     throw new Error(

@@ -19,7 +19,6 @@ import { useApi } from '../../src/lib/api';
 import { withAlpha } from '../../src/lib/colors';
 import { useNotificationsLive } from '../../src/lib/socket';
 import { colors, radius, spacing } from '../../src/lib/theme';
-import { useDeferredLoading } from '../../src/lib/use-deferred-loading';
 
 type State = {
   items: NotificationDTO[];
@@ -128,9 +127,8 @@ export default function AlertsTab() {
   }
 
   const initialLoading = state.loading && state.items.length === 0;
-  const showLoader = useDeferredLoading(initialLoading);
   if (initialLoading) {
-    return showLoader ? <OrbitLoaderScreen /> : null;
+    return <OrbitLoaderScreen />;
   }
 
   return (
@@ -138,7 +136,7 @@ export default function AlertsTab() {
       <Header title="Alerts" />
       <View style={styles.toolbar}>
         <View>
-          <Text style={styles.h1}>Alerts</Text>
+          <Text style={styles.h1}>What's new</Text>
           {state.unreadCount > 0 ? (
             <Text style={styles.unread}>{state.unreadCount} unread</Text>
           ) : null}

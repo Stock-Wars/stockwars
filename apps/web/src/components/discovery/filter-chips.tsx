@@ -10,6 +10,7 @@ import {
   TrendingDown,
   TrendingUp,
 } from 'lucide-react';
+import { usePostHog } from 'posthog-js/react';
 
 /**
  * Discovery filter chips. Lucide icons — kept distinct from the
@@ -39,6 +40,7 @@ export function FilterChips({
   active: DiscoveryFilter;
   onChange: (next: DiscoveryFilter) => void;
 }) {
+  const posthog = usePostHog();
   return (
     <div className="-mx-1 mb-6 flex flex-wrap items-center gap-2 px-1">
       {CHIPS.map((c) => {
@@ -48,7 +50,12 @@ export function FilterChips({
           <button
             key={c.key}
             type="button"
-            onClick={() => onChange(c.key)}
+            onClick={() => {
+              if (!isActive) {
+                posthog?.capture('discovery_filter_changed', { filter: c.key });
+              }
+              onChange(c.key);
+            }}
             className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-3 font-mono text-xs uppercase tracking-wider transition-colors ${
               isActive
                 ? 'border-brand-lime bg-brand-lime text-brand-midnight'

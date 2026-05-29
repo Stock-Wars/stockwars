@@ -1,6 +1,7 @@
 import { useAuth, useClerk, useSignIn } from '@clerk/clerk-expo';
-import { useRouter } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { ChevronLeft } from 'lucide-react-native';
+import { useCallback, useEffect, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Platform,
@@ -43,35 +44,58 @@ export default function SignInScreen() {
   const [error, setError] = useState<string | null>(null);
   const [preparing, setPreparing] = useState(false);
 
+  // Back returns to the previous screen — for the switch-account
+  // path that's the switch-account page (Settings still has a
+  // valid session because we no longer sign out before navigating
+  // here; the sign-out happens atomically on form submit). When
+  // there's no history (deep-link or cold start), fall back to the
+  // splash, which guest-provisions a session.
+  const onBack = useCallback(() => {
+    if (router.canGoBack()) router.back();
+    else router.replace('/');
+  }, [router]);
+
+  // `intent=switch` opts out of the "already-signed-in claimed user
+  // → bounce home" auto-redirect, so a viewer who deliberately
+  // tapped Settings → Switch account stays on this screen and can
+  // actually swap credentials. Without the flag a claimed user
+  // landing here would be teleported to (tabs) before they could
+  // type anything.
+  const { intent } = useLocalSearchParams<{ intent?: string }>();
+  const isSwitching = intent === 'switch';
+
   // Detect a guest session by the synthetic email Clerk seeds — same
-  // pattern apps/web uses in guest-aware-clerk-shell.tsx. A claimed
-  // user already has an authenticated session; we shouldn't be on
-  // this screen for them, but if we are, bounce home.
+  // pattern apps/web uses in guest-aware-clerk-shell.tsx.
   const guestEmail = clerkUser?.primaryEmailAddress?.emailAddress;
   const isGuest = Boolean(guestEmail?.startsWith('guest_'));
 
   useEffect(() => {
-    if (isSignedIn && !isGuest) {
+    if (isSignedIn && !isGuest && !isSwitching) {
       router.replace('/(tabs)');
     }
-  }, [isSignedIn, isGuest, router]);
+  }, [isSignedIn, isGuest, isSwitching, router]);
 
   async function prepareForSignIn(): Promise<boolean> {
-    if (!isGuest) return true;
+    if (!isSignedIn) return true;
     setPreparing(true);
-    try {
-      // Mint the merge token while the guest session is still active —
-      // the server only allows this for unclaimed users. Stash in
-      // SecureStore so it survives the Clerk sign-out + reload + new
-      // sign-in dance.
-      const { token } = await api.markPendingGuestMerge();
-      await setPendingGuestMergeToken(token);
-    } catch (err) {
-      console.warn('[stockwars] markPendingGuestMerge failed', err);
-      // Non-fatal — user can still sign in, they just lose any guest
-      // balance. Surface to telemetry rather than blocking.
+    if (isGuest) {
+      try {
+        // Mint the merge token while the guest session is still
+        // active — the server only allows this for unclaimed users.
+        // SecureStore survives the Clerk sign-out + new sign-in.
+        const { token } = await api.markPendingGuestMerge();
+        await setPendingGuestMergeToken(token);
+      } catch (err) {
+        console.warn('[stockwars] markPendingGuestMerge failed', err);
+        // Non-fatal — user can still sign in, they just lose any guest
+        // balance. Surface to telemetry rather than blocking.
+      }
     }
     try {
+      // Always sign out the current session before creating a new
+      // one. Clerk's single-session mode rejects `signIn.create` while
+      // any session is live; the switch-account flow lands here with
+      // a claimed session still active, so this is what swaps them.
       await signOut();
     } catch (err) {
       setError(clerkErrorMessage(err));
@@ -111,15 +135,29 @@ export default function SignInScreen() {
   const formDisabled = preparing || busy || !isLoaded;
 
   return (
-    <Screen edges={['top', 'bottom']}>
+    <Screen edges={['top', 'bottom']} padding={null}>
       <KeyboardAvoidingView
         style={styles.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-          <View style={styles.heading}>
-            <Text style={styles.title}>Welcome back.</Text>
-            <Text style={styles.subtitle}>Sign in to pick up where you left off.</Text>
+          {/* Back chip sits to the LEFT of the heading copy in a row,
+              not stacked above it. Matches the iOS pattern where
+              "Back + screen title" share a single horizontal axis at
+              the top of the page. */}
+          <View style={styles.headerRow}>
+            <Pressable
+              onPress={onBack}
+              hitSlop={10}
+              style={styles.chromeBtn}
+              accessibilityLabel="Back"
+            >
+              <ChevronLeft color={colors.textPrimary} size={22} strokeWidth={2.5} />
+            </Pressable>
+            <View style={styles.heading}>
+              <Text style={styles.title}>Welcome back.</Text>
+              <Text style={styles.subtitle}>Sign in to pick up where you left off.</Text>
+            </View>
           </View>
 
           <View style={styles.form}>
@@ -172,8 +210,37 @@ export default function SignInScreen() {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  scroll: { flexGrow: 1, gap: spacing['2xl'] },
-  heading: { gap: spacing.xs, marginTop: spacing.lg },
+  // Inline row that holds the back chip + heading column. `flex: 1`
+  // on the heading column lets the title wrap to multiple lines
+  // without pushing the chip off-screen on narrow devices.
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.md,
+  },
+  chromeBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    // Tiny lift so the chip optical-aligns with the cap-height of
+    // the heading rather than the baseline.
+    marginTop: 2,
+  },
+  // Scroll content carries its own horizontal + bottom padding now
+  // that the parent Screen no longer adds any — keeps the form
+  // gutters identical to the previous layout.
+  scroll: {
+    flexGrow: 1,
+    gap: spacing['2xl'],
+    paddingHorizontal: spacing.xl,
+    paddingBottom: spacing.xl,
+  },
+  heading: { flex: 1, minWidth: 0, gap: spacing.xs },
   title: { color: colors.textPrimary, fontSize: 32, fontWeight: '800' },
   subtitle: { color: colors.textSecondary, fontSize: 15 },
   form: { gap: spacing.lg },

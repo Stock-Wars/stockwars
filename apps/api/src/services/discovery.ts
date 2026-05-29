@@ -1,7 +1,26 @@
-import { LISTING_THRESHOLD_CENTS, priceCentiCents } from '@stockwars/config';
-import type { Stock } from '@stockwars/db';
+import { CREATOR_INITIAL_BUYIN_CENTS, priceCentiCents, sharesForCash } from '@stockwars/config';
+import type { PrestigeTier, Stock } from '@stockwars/db';
 import { prisma } from '../lib/prisma.js';
 import { daysAgo } from '../lib/time-buckets.js';
+import {
+  TOMBSTONE_COSMETICS,
+  USER_COSMETICS_SELECT,
+  toUserCosmetics,
+} from '../lib/user-cosmetics.js';
+import { hiddenUserIds } from './blocks.js';
+
+/**
+ * Canonical "launch price" for any stock — the curve point right after
+ * the creator's $500 buy-in. Used as the fallback baseline for
+ * `change24hBps` when a stock is too young for a 24h-old PriceHistory
+ * row. Without this fallback, brand-new stocks always render as
+ * "+0.0%" no matter how much they've actually moved, which trips up
+ * users who just bought in and expect to see the green tick.
+ */
+const LAUNCH_PRICE_CENTI_CENTS = (() => {
+  const launchSharesOut = sharesForCash(0n, 0n, CREATOR_INITIAL_BUYIN_CENTS);
+  return priceCentiCents(CREATOR_INITIAL_BUYIN_CENTS, launchSharesOut);
+})();
 
 /**
  * Phase 4 — discovery feed + trending set.
@@ -56,6 +75,23 @@ export type DiscoveryItem = {
   viewerLiked: boolean;
   isTrending: boolean;
   listedAt: string | null;
+  // Phase 7: VIP creator persistence + custom branding. Surfaced on
+  // every discovery card so the lime checkmark + custom tile show up
+  // wherever the user browses.
+  isVerified: boolean;
+  customColorPrimary: string | null;
+  customColorAccent: string | null;
+  customGlyphId: string | null;
+  customImageUrl: string | null;
+  // Phase 7 follow-on: creator cosmetics + prestige tiers. Drives the
+  // styled username + equipped-badge next to "@creatorname" on every
+  // discovery card. Same shape as every other cross-user DTO.
+  creatorVipUsernameColor: string | null;
+  creatorVipUsernameGlow: boolean;
+  creatorVipBadgeIds: string[];
+  creatorPrestigeBadges: PrestigeTier[];
+  creatorEquippedBadge: PrestigeTier | null;
+  creatorEffectiveBadge: PrestigeTier | null;
 };
 
 export type DiscoveryResponse = {
@@ -161,8 +197,13 @@ export async function discoveryFeed(args: {
    * row and we layer the per-viewer like state on AFTER the cache
    * hit. This way a like flip is reflected on the next page load
    * (no 60s lag), and the cache slot is shared across viewers.
+   *
+   * Pass `null` for unauthenticated callers (e.g. the public
+   * landing-page "Top stocks right now" rail) — the response then
+   * carries `viewerLiked: false` everywhere, and like-flip latency
+   * doesn't apply because the viewer can't like anything yet.
    */
-  viewerUserId: string;
+  viewerUserId: string | null;
 }): Promise<DiscoveryResponse> {
   const limit = clampLimit(args.limit);
   const trending = await getTrendingStockIds();
@@ -220,25 +261,40 @@ export async function discoveryFeed(args: {
  */
 async function applyViewerLikes(
   base: DiscoveryResponse,
-  viewerUserId: string,
+  viewerUserId: string | null,
 ): Promise<DiscoveryResponse> {
   if (base.items.length === 0) return base;
   const stockIds = base.items.map((i) => i.stockId);
-  const [liked, freshStocks] = await Promise.all([
-    prisma.stockLike.findMany({
-      where: { userId: viewerUserId, stockId: { in: stockIds } },
-      select: { stockId: true },
-    }),
+  // Anonymous callers don't need the StockLike read — they can't have
+  // liked anything yet. Save the round-trip; still refresh the live
+  // like/view counts so the public landing page sees fresh numbers.
+  const [liked, freshStocks, hidden] = await Promise.all([
+    viewerUserId
+      ? prisma.stockLike.findMany({
+          where: { userId: viewerUserId, stockId: { in: stockIds } },
+          select: { stockId: true },
+        })
+      : Promise.resolve([] as Array<{ stockId: string }>),
     prisma.stock.findMany({
       where: { id: { in: stockIds } },
-      select: { id: true, likeCount: true, viewerCount: true },
+      select: { id: true, likeCount: true, viewerCount: true, creatorId: true },
     }),
+    // Block enforcement — filter out any item whose creator either
+    // blocked the viewer or has been blocked by the viewer. Cheap
+    // single-query read; the cache is per-filter not per-viewer, so
+    // we apply the per-viewer scrub on the way out the door.
+    viewerUserId ? hiddenUserIds(viewerUserId) : Promise.resolve(new Set<string>()),
   ]);
   const likedSet = new Set(liked.map((l) => l.stockId));
   const freshById = new Map(freshStocks.map((s) => [s.id, s]));
+  const filtered = base.items.filter((it) => {
+    const meta = freshById.get(it.stockId);
+    if (!meta) return true; // stock vanished from DB; let the existing item through
+    return !hidden.has(meta.creatorId);
+  });
   return {
     ...base,
-    items: base.items.map((it) => {
+    items: filtered.map((it) => {
       const fresh = freshById.get(it.stockId);
       return {
         ...it,
@@ -265,6 +321,8 @@ async function runSearch(
   const stocks = await prisma.stock.findMany({
     where: {
       status: { in: ['ACTIVE', 'LISTED'] },
+      // Clan-scoped stocks never surface in global search.
+      clanId: null,
       OR: [
         { ticker: { contains: q, mode: 'insensitive' } },
         { displayName: { contains: q, mode: 'insensitive' } },
@@ -322,7 +380,7 @@ async function runTrending(
   trending: Set<string>,
 ): Promise<DiscoveryResponse> {
   const allStocks = await prisma.stock.findMany({
-    where: { status: { in: ['ACTIVE', 'LISTED'] } },
+    where: { status: { in: ['ACTIVE', 'LISTED'] }, clanId: null },
     select: {
       id: true,
       holderCount: true,
@@ -419,7 +477,7 @@ async function runTopGainers24h(
   direction: 'gainers' | 'losers' = 'gainers',
 ): Promise<DiscoveryResponse> {
   const allStocks = await prisma.stock.findMany({
-    where: { status: { in: ['ACTIVE', 'LISTED'] } },
+    where: { status: { in: ['ACTIVE', 'LISTED'] }, clanId: null },
   });
   if (allStocks.length === 0) return { items: [], nextCursor: null };
 
@@ -448,7 +506,7 @@ async function runMostExpensive(
   trending: Set<string>,
 ): Promise<DiscoveryResponse> {
   const allStocks = await prisma.stock.findMany({
-    where: { status: { in: ['ACTIVE', 'LISTED'] } },
+    where: { status: { in: ['ACTIVE', 'LISTED'] }, clanId: null },
   });
   if (allStocks.length === 0) return { items: [], nextCursor: null };
 
@@ -479,6 +537,7 @@ async function runNewest(
   const stocks = await prisma.stock.findMany({
     where: {
       status: { in: ['ACTIVE', 'LISTED'] },
+      clanId: null,
       ...(cursorAt ? { createdAt: { lt: cursorAt } } : {}),
     },
     orderBy: { createdAt: 'desc' },
@@ -495,11 +554,14 @@ async function runNewest(
 }
 
 /**
- * "Listed" — graduated stocks only (cashIn >= LISTING_THRESHOLD).
- * Sorted by listedAt desc so the most recent graduations lead.
- * This is the original Phase 4 spec'd `newly_listed` semantic,
- * relocated here once we relaxed the "New" chip to be more useful
- * on a small game.
+ * "Listed" — every stock that has ever crossed the listing
+ * threshold. Sorted by listedAt desc so the most recent graduations
+ * lead. Listing is STICKY: once a stock graduates we stamp
+ * `listedAt` permanently, even if subsequent sells drop `cashIn`
+ * back below the threshold. Earlier this query also gated on
+ * `cashIn >= LISTING_THRESHOLD_CENTS`, which silently hid any
+ * listed stock whose price had since dipped (Bitcoin was the bug
+ * report). `listedAt: not null` is the right and only check.
  */
 async function runListed(
   limit: number,
@@ -509,8 +571,13 @@ async function runListed(
   const cursorAt = cursor ? new Date(cursor) : null;
   const stocks = await prisma.stock.findMany({
     where: {
-      cashIn: { gte: LISTING_THRESHOLD_CENTS },
+      clanId: null,
       listedAt: cursorAt ? { not: null, lt: cursorAt } : { not: null },
+      // Phase 6 follow-up: force-deleted stocks have status REMOVED
+      // (filtered out by other discovery feeds via the status check)
+      // but the `listed` feed keys off `listedAt`, so add an explicit
+      // forceDeletedAt filter here too.
+      forceDeletedAt: null,
     },
     orderBy: { listedAt: 'desc' },
     take: limit + 1,
@@ -601,7 +668,9 @@ async function hydrateItems(
     prisma.stock.findMany({
       where: { id: { in: orderedIds } },
       include: {
-        creator: { select: { username: true, isDeleted: true } },
+        creator: {
+          select: { username: true, isDeleted: true, ...USER_COSMETICS_SELECT },
+        },
       },
     }),
     prisma.stockTradeWindow.groupBy({
@@ -615,27 +684,40 @@ async function hydrateItems(
     volumeAgg.map((v) => [v.stockId, v._sum.cashFlowCents ?? 0n] as const),
   );
 
-  // 24h price change requires a baseline. Reuse the same logic as
-  // top_gainers but per-stock — the priceHistory lookup is a single
-  // findFirst per stock.
+  // 24h price change requires a baseline. Two-stage lookup:
+  //   1. Latest PriceHistory row from at least 24h ago (the canonical
+  //      24h delta).
+  //   2. If the stock is too young for #1 to return anything, fall
+  //      back to the launch-price anchor (`LAUNCH_PRICE_CENTI_CENTS`)
+  //      so a brand-new stock still renders a meaningful percentage
+  //      after its first trade. Without this fallback the rail
+  //      reads "+0.0%" forever for any stock under 24h old, which
+  //      contradicts the actual price the user just moved.
   const change24hByStock = new Map<string, number>();
   await Promise.all(
     orderedIds.map(async (id) => {
       const s = stockById.get(id);
       if (!s) return;
+      const currentCC = priceCentiCents(s.cashIn, s.sharesOut);
       const baseline = await prisma.priceHistory.findFirst({
         where: { stockId: id, timestamp: { lte: since } },
         orderBy: { timestamp: 'desc' },
         select: { priceCents: true },
       });
-      if (!baseline || baseline.priceCents <= 0n) {
-        change24hByStock.set(id, 0);
+      if (baseline && baseline.priceCents > 0n) {
+        const baselineCC = baseline.priceCents * 100n;
+        const bps = Number(((currentCC - baselineCC) * 10_000n) / baselineCC);
+        change24hByStock.set(id, bps);
         return;
       }
-      const currentCC = priceCentiCents(s.cashIn, s.sharesOut);
-      const baselineCC = baseline.priceCents * 100n;
-      const bps = Number(((currentCC - baselineCC) * 10_000n) / baselineCC);
-      change24hByStock.set(id, bps);
+      if (LAUNCH_PRICE_CENTI_CENTS > 0n) {
+        const bps = Number(
+          ((currentCC - LAUNCH_PRICE_CENTI_CENTS) * 10_000n) / LAUNCH_PRICE_CENTI_CENTS,
+        );
+        change24hByStock.set(id, bps);
+        return;
+      }
+      change24hByStock.set(id, 0);
     }),
   );
 
@@ -663,9 +745,46 @@ async function hydrateItems(
       // top-5% set AND eligibility (when the caller asserted one).
       isTrending: trending.has(s.id) && (eligibleIds === undefined || eligibleIds.has(s.id)),
       listedAt: s.listedAt ? s.listedAt.toISOString() : null,
+      isVerified: s.isVerified,
+      customColorPrimary: s.customColorPrimary,
+      customColorAccent: s.customColorAccent,
+      customGlyphId: s.customGlyphId,
+      customImageUrl: s.customImageUrl,
+      ...prefixedCreatorCosmetics(s.creator),
     });
   }
   return out;
+}
+
+type DiscoveryCreator = {
+  isDeleted: boolean;
+  vipUsernameColor: string | null;
+  vipUsernameGlow: boolean;
+  vipBadgeIds: string[];
+  profileImageUrl: string | null;
+  equippedBadge: PrestigeTier | null;
+  badges: Array<{ tier: PrestigeTier }>;
+};
+
+/**
+ * DiscoveryItem keeps creator cosmetics on the FLAT row (not a
+ * nested `creator` object) so existing consumers don't need to
+ * change shape. Prefix every cosmetic field with `creator` so the
+ * shape doesn't collide with stock-level cosmetics like
+ * `customColorPrimary` (which describes the stock tile, not the
+ * creator's username).
+ */
+function prefixedCreatorCosmetics(creator: DiscoveryCreator) {
+  const cosmetics = creator.isDeleted ? TOMBSTONE_COSMETICS : toUserCosmetics(creator);
+  return {
+    creatorVipUsernameColor: cosmetics.vipUsernameColor,
+    creatorVipUsernameGlow: cosmetics.vipUsernameGlow,
+    creatorVipBadgeIds: cosmetics.vipBadgeIds,
+    creatorProfileImageUrl: cosmetics.profileImageUrl,
+    creatorPrestigeBadges: cosmetics.prestigeBadges,
+    creatorEquippedBadge: cosmetics.equippedBadge,
+    creatorEffectiveBadge: cosmetics.effectiveBadge,
+  };
 }
 
 function clampLimit(limit: number): number {
@@ -674,6 +793,29 @@ function clampLimit(limit: number): number {
 }
 
 /** Test-only cache reset. */
+/**
+ * Public helper: hydrate a specific set of stock IDs into the same
+ * DiscoveryItem shape the global discovery feed returns, including
+ * the viewer-specific `viewerLiked` flag. Used by surfaces that need
+ * rich stock cards over a known subset (clan stock list, future:
+ * portfolio holdings rail) without duplicating the price/volume/24h
+ * delta math here in 4 different services.
+ *
+ * Caller controls the ID set + ordering. Returns items in the same
+ * order as `stockIds`; missing rows are silently dropped (force-
+ * deleted stocks fall through this way without throwing).
+ */
+export async function discoveryItemsForStockIds(args: {
+  stockIds: string[];
+  viewerUserId: string | null;
+}): Promise<DiscoveryItem[]> {
+  if (args.stockIds.length === 0) return [];
+  const trending = await getTrendingStockIds();
+  const items = await hydrateItems(args.stockIds, trending);
+  const enriched = await applyViewerLikes({ items, nextCursor: null }, args.viewerUserId);
+  return enriched.items;
+}
+
 export function _clearDiscoveryCacheForTests(): void {
   FEED_CACHE.clear();
   trendingSet = null;

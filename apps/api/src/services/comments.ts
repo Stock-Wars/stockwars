@@ -1,8 +1,11 @@
 import { TOTAL_SUPPLY } from '@stockwars/config';
-import type { Prisma, ReactionType } from '@stockwars/db';
+import type { PrestigeTier, Prisma, ReactionType } from '@stockwars/db';
 import { Filter } from 'bad-words';
+import { trackEvent } from '../lib/analytics.js';
 import { prisma } from '../lib/prisma.js';
+import { USER_COSMETICS_SELECT, toUserCosmetics } from '../lib/user-cosmetics.js';
 import { broadcastNotificationNew } from '../sockets/broadcast.js';
+import { hiddenUserIds } from './blocks.js';
 import {
   type PendingNotification,
   notifyCommentOnHeldStock,
@@ -20,7 +23,19 @@ export type CommentDTO = {
   body: string;
   createdAt: string;
   parentId: string | null;
-  user: { id: string; username: string };
+  user: {
+    id: string;
+    username: string;
+    // Phase 7 follow-on: cosmetic + prestige plumbing on the comment
+    // author so the bell + comment list can render styled handles
+    // and equipped badge without a follow-up fetch.
+    vipUsernameColor: string | null;
+    vipUsernameGlow: boolean;
+    vipBadgeIds: string[];
+    prestigeBadges: PrestigeTier[];
+    equippedBadge: PrestigeTier | null;
+    effectiveBadge: PrestigeTier | null;
+  };
   holderInfo: CommentHolderInfo;
   replyCount: number;
   reactions: ReactionCounts;
@@ -185,9 +200,25 @@ export async function createComment(input: {
 
     const stock = await tx.stock.findUnique({
       where: { id: input.stockId },
-      select: { id: true, ticker: true },
+      select: { id: true, ticker: true, creatorId: true },
     });
     if (!stock) throw new Error('Stock not found');
+
+    // Block enforcement — if either side has blocked the other, the
+    // comment is rejected up front. Same 404 surface as the stock
+    // detail route so we don't leak that the block exists.
+    if (stock.creatorId !== input.userId) {
+      const blocked = await tx.userBlock.findFirst({
+        where: {
+          OR: [
+            { blockerId: input.userId, blockedId: stock.creatorId },
+            { blockerId: stock.creatorId, blockedId: input.userId },
+          ],
+        },
+        select: { id: true },
+      });
+      if (blocked) throw new Error('Stock not found');
+    }
 
     let parent: {
       id: string;
@@ -217,7 +248,11 @@ export async function createComment(input: {
         body: trimmed,
         parentId: parent?.id ?? null,
       },
-      include: { user: { select: { id: true, username: true } } },
+      include: {
+        user: {
+          select: { id: true, username: true, ...USER_COSMETICS_SELECT },
+        },
+      },
     });
 
     let pendingNotifications: PendingNotification[];
@@ -255,6 +290,18 @@ export async function createComment(input: {
     broadcastNotificationNew(p.recipientUserId, p.notification);
   }
 
+  trackEvent({
+    userId: input.userId,
+    event: 'comment_posted',
+    properties: {
+      stock_id: input.stockId,
+      comment_id: created.id,
+      parent_id: created.parentId,
+      is_reply: created.parentId !== null,
+      body_length: trimmed.length,
+    },
+  });
+
   // Use createdRow (`created` returned from txn) for the rest.
   const result = created;
 
@@ -265,7 +312,11 @@ export async function createComment(input: {
       body: result.body,
       createdAt: result.createdAt.toISOString(),
       parentId: result.parentId,
-      user: { id: result.user.id, username: result.user.username },
+      user: {
+        id: result.user.id,
+        username: result.user.username,
+        ...toUserCosmetics(result.user),
+      },
       holderInfo,
       replyCount: 0,
       reactions: emptyReactions(),
@@ -291,11 +342,18 @@ export async function listComments(input: {
   });
   if (!stock) throw new Error('Stock not found');
 
+  // Block enforcement — hide comments by anyone the viewer has
+  // blocked, or anyone who has blocked the viewer. The list never
+  // surfaces blocked authors at all (no "[hidden]" placeholder, per
+  // the user spec).
+  const hidden = await hiddenUserIds(input.viewerId);
+
   const where: Prisma.CommentWhereInput = {
     stockId: input.stockId,
     deletedAt: null,
     parentId: input.parentId ?? null,
     ...(input.cursor ? { createdAt: { lt: new Date(input.cursor) } } : {}),
+    ...(hidden.size > 0 ? { userId: { notIn: Array.from(hidden) } } : {}),
   };
 
   const rows = await prisma.comment.findMany({
@@ -303,7 +361,7 @@ export async function listComments(input: {
     orderBy: { createdAt: 'desc' },
     take: input.limit + 1,
     include: {
-      user: { select: { id: true, username: true } },
+      user: { select: { id: true, username: true, ...USER_COSMETICS_SELECT } },
       _count: { select: { replies: { where: { deletedAt: null } } } },
     },
   });
@@ -323,7 +381,7 @@ export async function listComments(input: {
     body: r.body,
     createdAt: r.createdAt.toISOString(),
     parentId: r.parentId,
-    user: { id: r.user.id, username: r.user.username },
+    user: { id: r.user.id, username: r.user.username, ...toUserCosmetics(r.user) },
     holderInfo: holderInfoMap.get(r.userId) ?? { isHolder: false, ownershipPercent: null },
     replyCount: r._count.replies,
     reactions: reactionsBundle.counts.get(r.id) ?? emptyReactions(),

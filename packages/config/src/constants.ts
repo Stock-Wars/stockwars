@@ -16,8 +16,10 @@ export const STOCK_CREATION_COST_CENTS = 100_000n; // 1,000 cash
 export const CREATOR_INITIAL_BUYIN_CENTS = 50_000n; // 500 cash
 export const TRADING_FEE_PCT = 0.03; // 3% standard
 export const VIP_TRADING_FEE_PCT = 0.01; // 1% for VIP
-export const CREATOR_MAX_HOLD_PCT = 0.3; // 30% of supply
-export const DAILY_EXTRACTION_CAP_CENTS = 2_500_000n; // 25,000 cash per stock per 24h
+// `CREATOR_MAX_HOLD_PCT` is gone on purpose. The earlier 30% cap was
+// the canonical anti-rug-pull rule; we retired it so creators can
+// freely pump-and-dump their own stocks. Rug pulls are part of the
+// game.
 
 // Stock creation limits
 export const STOCK_CREATION_COOLDOWN_MS = 10 * 60 * 1000; // 10 minutes
@@ -58,6 +60,21 @@ export const CURRENCY_PACKS = {
   },
 } as const;
 
-// VIP subscription
-export const VIP_PRICE_USD_MONTHLY = 4.99;
-export const VIP_PRICE_USD_ANNUAL = 39.99;
+// VIP subscription pricing.
+//
+// `VIP_PRICE_USD_MONTHLY` is the steady-state monthly rate that the
+// recurring Stripe subscription bills at after the intro window
+// ends. `VIP_INTRO_PRICE_USD_MONTHLY` is the discounted price for
+// new subscribers' first `VIP_INTRO_MONTHS` billing periods —
+// configured at the Stripe-price level (a separate coupon /
+// promotion-code attached to checkout) so the recurring price
+// auto-rolls over on the third invoice. The dollar amounts surface
+// directly in upsell copy.
+//
+// `VIP_PRICE_USD_ANNUAL` is the yearly all-in. At $74.99 it works
+// out to ~$6.25/month equivalent — still cheaper than the monthly
+// rack rate, even if you skip the intro discount.
+export const VIP_PRICE_USD_MONTHLY = 9.99;
+export const VIP_INTRO_PRICE_USD_MONTHLY = 4.99;
+export const VIP_INTRO_MONTHS = 2;
+export const VIP_PRICE_USD_ANNUAL = 74.99;

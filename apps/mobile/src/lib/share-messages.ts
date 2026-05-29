@@ -20,6 +20,13 @@ export type StockShareInput = {
   ticker: string;
   change24hBps?: number | null;
   url: string;
+  /** Optional context for the in-app TikTok preview modal. Without
+   *  these the preview falls back to "—" placeholders, so call
+   *  sites that surface ShareButton over a stock detail pass them
+   *  through. Markets-feed cards omit them and still get a valid
+   *  share (just text-only on TikTok). */
+  displayName?: string;
+  priceCentiCents?: string | bigint;
 };
 
 export type ProfileShareInput = {

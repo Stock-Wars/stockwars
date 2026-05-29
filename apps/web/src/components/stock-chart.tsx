@@ -1,5 +1,6 @@
 'use client';
 
+import { OrbitLoaderMini } from '@/components/orbit-loader';
 import { type StockUpdatePayload, useStockLive } from '@/hooks/use-stock-live';
 import {
   HIGHLIGHT_DOWN_COLOR,
@@ -32,6 +33,7 @@ import {
   createChart,
   createTextWatermark,
 } from 'lightweight-charts';
+import { Minus, Plus } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 type ChartType = 'candles' | 'line';
@@ -295,7 +297,7 @@ export function StockChart({
         ...lineSeriesOptions,
         autoscaleInfoProvider,
       });
-      s.setData(toLineData(candlesRef.current));
+      s.setData(toLineData(candlesRef.current, serverBucketSecondsRef.current));
     }
     s.priceScale().applyOptions(candlePriceScaleOptions);
     priceSeriesRef.current = s;
@@ -323,7 +325,9 @@ export function StockChart({
       if (series && type === 'candles') {
         (series as ISeriesApi<'Candlestick'>).setData(toCandlestickData(initialCandles));
       } else if (series) {
-        (series as ISeriesApi<'Line'>).setData(toLineData(initialCandles));
+        (series as ISeriesApi<'Line'>).setData(
+          toLineData(initialCandles, serverBucketSecondsRef.current),
+        );
       }
       volumeSeriesRef.current?.setData(toVolumeData(initialCandles));
       applyAutoZoom(chartRef.current, initialCandles.length, range);
@@ -371,7 +375,9 @@ export function StockChart({
         if (series && type === 'candles') {
           (series as ISeriesApi<'Candlestick'>).setData(toCandlestickData(candlesRes.candles));
         } else if (series) {
-          (series as ISeriesApi<'Line'>).setData(toLineData(candlesRes.candles));
+          (series as ISeriesApi<'Line'>).setData(
+            toLineData(candlesRes.candles, candlesRes.bucketSeconds),
+          );
         }
         volumeSeriesRef.current?.setData(toVolumeData(candlesRes.candles));
         applyAutoZoom(chartRef.current, candlesRes.candles.length, range);
@@ -454,6 +460,32 @@ export function StockChart({
   // chart stays usable on the same scroll.
   const chartHeightClass = useMemo(() => 'h-[min(70vh,600px)] md:h-[min(75vh,720px)]', []);
 
+  // Manual zoom buttons. On mobile, pinch is awkward when one hand is
+  // already holding the phone — explicit +/- give a one-thumb way in.
+  // We zoom by narrowing/widening the visible logical range around its
+  // center, and relax `minBarSpacing` so zoom-out keeps working past
+  // the auto-zoom's locked 8 px. The next data load / range toggle
+  // resets minBarSpacing back to LOCKED_BAR_SPACING via applyAutoZoom.
+  const handleZoom = useCallback((factor: number) => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const ts = chart.timeScale();
+    const visible = ts.getVisibleLogicalRange();
+    if (!visible) return;
+    const center = (visible.from + visible.to) / 2;
+    const halfWidth = (visible.to - visible.from) / 2;
+    // Clamp: never narrower than 4 candle slots (loses context), never
+    // wider than 1,500 (the chart would render gridlines but no usable
+    // candles — pointless).
+    const newHalf = Math.max(2, Math.min(halfWidth * factor, 750));
+    if (factor > 1) {
+      // Zooming OUT — let bars compress past the default 8 px lock so
+      // more data fits. Floor at 1 px so individual bars stay legible.
+      ts.applyOptions({ minBarSpacing: 1 });
+    }
+    ts.setVisibleLogicalRange({ from: center - newHalf, to: center + newHalf });
+  }, []);
+
   return (
     <div className="rounded-2xl border border-border bg-brand-surface p-3">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -491,10 +523,43 @@ export function StockChart({
         </div>
       </div>
       <div className={`relative w-full ${chartHeightClass}`}>
-        <div ref={containerRef} className="absolute inset-0" />
+        {/* `touch-pan-y` (touch-action: pan-y) tells the browser the
+            chart container yields VERTICAL gestures to the document
+            (so the page scrolls under a thumb that lands on the
+            chart) while keeping HORIZONTAL pans + pinch-zoom for the
+            chart itself. Matches the `vertTouchDrag: false` /
+            `pinch: true` config in chart-theme.ts. Without this, iOS
+            Safari sometimes captured the first vertical drag inside
+            the canvas before the chart could decline it. */}
+        <div ref={containerRef} className="absolute inset-0 touch-pan-y" />
+        {/* Manual zoom buttons — primary on mobile (pinch is fiddly
+            one-handed), still handy on desktop. Top-left clears the
+            right-side price axis, the bottom time axis, and the
+            top-right loading spinner. Explicit z-10 keeps them above
+            lightweight-charts' own absolutely-positioned canvas /
+            axis layers, which otherwise drew right over the buttons
+            on initial mount. */}
+        <div className="pointer-events-none absolute left-2 top-2 z-10 flex flex-col gap-1.5">
+          <button
+            type="button"
+            onClick={() => handleZoom(0.65)}
+            aria-label="Zoom in"
+            className="pointer-events-auto inline-flex h-10 w-10 items-center justify-center rounded-full border border-brand-lime/40 bg-brand-midnight/85 text-brand-lime shadow-lg backdrop-blur transition-colors hover:bg-brand-surfaceElev active:bg-brand-surfaceElev"
+          >
+            <Plus size={20} strokeWidth={2.5} />
+          </button>
+          <button
+            type="button"
+            onClick={() => handleZoom(1.55)}
+            aria-label="Zoom out"
+            className="pointer-events-auto inline-flex h-10 w-10 items-center justify-center rounded-full border border-brand-lime/40 bg-brand-midnight/85 text-brand-lime shadow-lg backdrop-blur transition-colors hover:bg-brand-surfaceElev active:bg-brand-surfaceElev"
+          >
+            <Minus size={20} strokeWidth={2.5} />
+          </button>
+        </div>
         {loading ? (
-          <div className="pointer-events-none absolute right-2 top-2 font-mono text-[10px] uppercase tracking-wider text-brand-textSecondary">
-            Loading…
+          <div className="pointer-events-none absolute right-2 top-2">
+            <OrbitLoaderMini />
           </div>
         ) : null}
       </div>
@@ -506,23 +571,28 @@ export function StockChart({
  * After every full data load (initial + timeframe switch), set the
  * visible logical range explicitly so candles render at the locked
  * barSpacing (8 px) regardless of count. We don't run this on live
- * tick updates — that would yank the user's manual scroll position —
- * and the locked barSpacing means we don't need to react to resize
- * either.
+ * tick updates — that would yank the user's manual scroll position.
  *
  * fitContent() is intentionally avoided in all branches: it stretches
  * candles to fill the chart width, defeating the locked-spacing goal.
  *
- * Universal logic for every range including ALL — same candle
- * dimensions and same centering rules so toggling timeframes never
- * changes how a candle reads:
+ * Layout rules:
  *   - 0 candles → no-op
  *   - >= MAX_VISIBLE → show the last MAX_VISIBLE candles, latest
- *     pinned to right with RIGHT_OFFSET breathing room
- *   - >= SPARSE_THRESHOLD and < MAX_VISIBLE → show ALL of them
- *     spread across the chart, latest still pinned to the right
- *   - <  SPARSE_THRESHOLD → center the cluster within the
- *     SPARSE_THRESHOLD region with breathing room on both sides
+ *     pinned to the right with RIGHT_OFFSET breathing room (dense
+ *     histories read best when the most recent action sits where the
+ *     eye lands).
+ *   - <  MAX_VISIBLE → center the cluster inside the chart's actual
+ *     pixel width. We compute how many `LOCKED_BAR_SPACING`-wide
+ *     slots fit in the time axis canvas, split the surplus evenly
+ *     left/right of the data, and set that as the visible range.
+ *
+ * Why pixel-width instead of a static logical window: setting a
+ * narrower logical range than the canvas can fit at `minBarSpacing`
+ * forces lightweight-charts to silently widen the range — and it
+ * widens to the RIGHT, which dragged the cluster left of center on
+ * mobile every time. Sizing the range to match the canvas exactly
+ * means the chart never has to "correct" us.
  */
 function applyAutoZoom(chart: IChartApi | null, candleCount: number, range: ChartRange): void {
   if (!chart) return;
@@ -542,28 +612,29 @@ function applyAutoZoom(chart: IChartApi | null, candleCount: number, range: Char
     return;
   }
 
-  if (candleCount >= SPARSE_THRESHOLD) {
-    const from = -2;
-    const to = lastIndex + RIGHT_OFFSET;
-    // eslint-disable-next-line no-console
-    console.log('[applyAutoZoom] MEDIUM', { range, candleCount, from, to });
-    ts.setVisibleLogicalRange({ from, to });
-    return;
-  }
-
-  // Sparse: distribute empty slots within SPARSE_THRESHOLD so the
-  // cluster centers, with RIGHT_OFFSET tucked past the latest candle
-  // for breathing room.
-  const emptySlots = SPARSE_THRESHOLD - candleCount;
+  // Centered cluster. Use the chart's reported time-axis width
+  // (excluding the right-side price scale) so the slot count matches
+  // what the chart will actually paint. `ts.width()` returns 0 before
+  // the chart has measured itself; in that case we fall back to a
+  // logical-window estimate that's good enough for first paint, and
+  // the resize/init flow will re-run applyAutoZoom once the real
+  // width is known.
+  const axisWidthPx = ts.width();
+  const slotsThatFit =
+    axisWidthPx > 0
+      ? Math.max(Math.floor(axisWidthPx / LOCKED_BAR_SPACING), candleCount + 2)
+      : Math.max(candleCount * 3, SPARSE_THRESHOLD);
+  const emptySlots = Math.max(slotsThatFit - candleCount, 0);
   const leftPadding = Math.floor(emptySlots / 2);
   const rightPadding = emptySlots - leftPadding;
   const from = -leftPadding;
-  const to = lastIndex + rightPadding + RIGHT_OFFSET;
+  const to = lastIndex + rightPadding;
   // eslint-disable-next-line no-console
-  console.log('[applyAutoZoom] SPARSE', {
+  console.log('[applyAutoZoom] CENTERED', {
     range,
     candleCount,
-    emptySlots,
+    axisWidthPx,
+    slotsThatFit,
     leftPadding,
     rightPadding,
     from,
@@ -635,7 +706,29 @@ function toCandlestickPoint(c: Candle, hoveredTime: number | null = null) {
   };
 }
 
-function toLineData(candles: Candle[]) {
+/**
+ * Map server candles to the line-series points the chart consumes.
+ *
+ * Single-candle special case: with one point, lightweight-charts
+ * paints a flat horizontal stub at the close price — visually
+ * indistinguishable from "nothing happened." When there's only one
+ * candle we instead synthesize a TWO-point line that ramps from the
+ * candle's low (one bucket earlier) up to the close (at the candle's
+ * timestamp). The result is a steep upward slope that visually
+ * mirrors the candle that would have rendered in candle view, so the
+ * chart still tells a story even on brand-new stocks with one trade.
+ *
+ * Multi-candle path is the unchanged map-to-close.
+ */
+function toLineData(candles: Candle[], bucketSeconds: number) {
+  if (candles.length === 1) {
+    const c = candles[0];
+    if (!c) return [];
+    return [
+      { time: (c.time - bucketSeconds) as UTCTimestamp, value: c.low },
+      { time: c.time as UTCTimestamp, value: c.close },
+    ];
+  }
   return candles.map(toLinePoint);
 }
 

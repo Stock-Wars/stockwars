@@ -6,8 +6,8 @@ import { confirmPurchaseAfterCheckout } from './in-app-checkout';
 import { siteOrigin } from './site-origin';
 
 type StartArgs =
-  | { mode: 'vip'; url: string }
-  | { mode: 'pack'; url: string; baselineBalanceCents: bigint };
+  | { mode: 'vip'; url: string; sessionId?: string }
+  | { mode: 'pack'; url: string; baselineBalanceCents: bigint; sessionId?: string };
 
 type RunResult = 'vip-active' | 'pack-credited' | 'timed-out' | 'canceled' | 'closed';
 
@@ -45,8 +45,12 @@ export function useInAppCheckout(api: ApiClient) {
         const result = await confirmPurchaseAfterCheckout(
           api,
           args.mode === 'vip'
-            ? { mode: 'vip' }
-            : { mode: 'pack', baselineBalanceCents: args.baselineBalanceCents },
+            ? { mode: 'vip', sessionId: args.sessionId }
+            : {
+                mode: 'pack',
+                baselineBalanceCents: args.baselineBalanceCents,
+                sessionId: args.sessionId,
+              },
         );
         setConfirming(null);
         resolver(result);

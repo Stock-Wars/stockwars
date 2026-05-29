@@ -59,6 +59,28 @@ export class TickerTakenError extends Error {
   }
 }
 
+// Case-insensitive duplicate detection on Stock.displayName. Distinct from
+// TickerTakenError — the ticker uniqueness has a DB-level unique index;
+// displayName uniqueness is enforced only at the service layer (no index
+// would protect against case variants without a generated column).
+export class StockNameTakenError extends Error {
+  readonly code = 'STOCK_NAME_TAKEN';
+  constructor(readonly displayName: string) {
+    super(`Stock name already in use: ${displayName}`);
+  }
+}
+
+// Case-insensitive duplicate detection on Clan.name. The slug already has
+// a DB-level unique index; name uniqueness is service-layer.
+export class ClanNameTakenError extends Error {
+  readonly code = 'CLAN_NAME_TAKEN';
+  readonly clanName: string;
+  constructor(clanName: string) {
+    super(`Clan name already in use: ${clanName}`);
+    this.clanName = clanName;
+  }
+}
+
 export class ProfanityRejectedError extends Error {
   readonly code = 'PROFANITY_REJECTED';
   constructor(readonly field: 'ticker' | 'displayName' | 'description') {
@@ -118,25 +140,145 @@ export class InsufficientSellableValueError extends Error {
   }
 }
 
-export class CreatorCapExceededError extends Error {
-  readonly code = 'CREATOR_CAP_EXCEEDED';
-  constructor(
-    readonly attemptedShares: bigint,
-    readonly maxShares: bigint,
-  ) {
-    super(`Creator hold cap exceeded: would hold ${attemptedShares}/${maxShares}`);
+// Phase 7: monetization errors.
+export class StripeNotConfiguredError extends Error {
+  readonly code = 'STRIPE_NOT_CONFIGURED';
+  constructor() {
+    super('Stripe is not configured (STRIPE_SECRET_KEY missing)');
   }
 }
 
-export class DailyExtractionExceededError extends Error {
-  readonly code = 'DAILY_EXTRACTION_EXCEEDED';
+export class StripePriceNotConfiguredError extends Error {
+  readonly code = 'STRIPE_PRICE_NOT_CONFIGURED';
+  constructor(readonly envVar: string) {
+    super(`Stripe price id missing: ${envVar}`);
+  }
+}
+
+export class AlreadySubscribedError extends Error {
+  readonly code = 'ALREADY_SUBSCRIBED';
+  constructor(readonly subscriptionId: string) {
+    super(`User already has an active subscription: ${subscriptionId}`);
+  }
+}
+
+export class NoActiveSubscriptionError extends Error {
+  readonly code = 'NO_ACTIVE_SUBSCRIPTION';
+  constructor() {
+    super('No active subscription found for user');
+  }
+}
+
+// Phase 7 VIP gate. Thrown by stock/cosmetic mutators when a non-VIP
+// caller tries to set VIP-only fields. The route layer maps to 403 +
+// the specific feature name so the client can show "upgrade to VIP" in
+// context.
+export class VipRequiredError extends Error {
+  readonly code = 'VIP_REQUIRED';
+  constructor(readonly feature: string) {
+    super(`VIP required for: ${feature}`);
+  }
+}
+
+// Phase 7. Thrown when a VIP request supplies a value outside the
+// curated palette (vip-cosmetics.ts). Distinct from VipRequiredError
+// — the user IS VIP, but the value they passed is bogus.
+export class InvalidVipBrandingError extends Error {
+  readonly code = 'INVALID_VIP_BRANDING';
+  constructor(readonly field: string) {
+    super(`Invalid VIP branding value for: ${field}`);
+  }
+}
+
+// VIP Clans. Thrown by the clans service for the discrete failure
+// modes the route layer needs to map to distinct HTTP codes.
+
+export class ClanNotFoundError extends Error {
+  readonly code = 'CLAN_NOT_FOUND';
+  constructor(readonly clanRef: string) {
+    super(`Clan not found: ${clanRef}`);
+  }
+}
+
+export class ClanSlugTakenError extends Error {
+  readonly code = 'CLAN_SLUG_TAKEN';
+  constructor(readonly slug: string) {
+    super(`Clan slug already in use: ${slug}`);
+  }
+}
+
+export class ClanInvalidSlugError extends Error {
+  readonly code = 'CLAN_INVALID_SLUG';
+  constructor(readonly reason: string) {
+    super(`Invalid clan slug: ${reason}`);
+  }
+}
+
+export class AlreadyInClanError extends Error {
+  readonly code = 'ALREADY_IN_CLAN';
+  constructor(readonly clanId: string) {
+    super(`User already belongs to clan: ${clanId}`);
+  }
+}
+
+export class NotInClanError extends Error {
+  readonly code = 'NOT_IN_CLAN';
+  constructor() {
+    super('User does not belong to any clan');
+  }
+}
+
+export class NotClanMemberError extends Error {
+  readonly code = 'NOT_CLAN_MEMBER';
   constructor(
-    readonly soldTodayCents: bigint,
-    readonly attemptedCents: bigint,
-    readonly capCents: bigint,
+    readonly clanId: string,
+    readonly userId: string,
   ) {
-    super(
-      `Daily extraction cap exceeded: sold ${soldTodayCents} + ${attemptedCents} > ${capCents}`,
-    );
+    super(`User ${userId} is not a member of clan ${clanId}`);
+  }
+}
+
+// Authorization gate distinct from membership: caller is in the clan
+// but does not have the required role for the action (e.g. tried to
+// invite/edit without OWNER/ADMIN, or tried to disband without OWNER).
+export class ClanRoleRequiredError extends Error {
+  readonly code = 'CLAN_ROLE_REQUIRED';
+  constructor(readonly required: 'OWNER' | 'ADMIN_OR_OWNER') {
+    super(`Insufficient clan role; ${required} required`);
+  }
+}
+
+export class ClanInviteOnlyError extends Error {
+  readonly code = 'CLAN_INVITE_ONLY';
+  constructor(readonly clanId: string) {
+    super(`Clan ${clanId} is invite-only`);
+  }
+}
+
+export class ClanInviteNotFoundError extends Error {
+  readonly code = 'CLAN_INVITE_NOT_FOUND';
+  constructor(readonly inviteId: string) {
+    super(`Clan invite not found or already resolved: ${inviteId}`);
+  }
+}
+
+export class ClanInviteAlreadyPendingError extends Error {
+  readonly code = 'CLAN_INVITE_ALREADY_PENDING';
+  constructor() {
+    super('Invitee already has a pending invite to this clan');
+  }
+}
+
+export class OwnerCannotLeaveError extends Error {
+  readonly code = 'OWNER_CANNOT_LEAVE';
+  constructor() {
+    super('Clan owner must transfer ownership or disband before leaving');
+  }
+}
+
+export class ClanDisbandedError extends Error {
+  readonly code = 'CLAN_DISBANDED';
+  constructor(readonly clanId: string) {
+    super(`Clan has been disbanded: ${clanId}`);
   }
 }

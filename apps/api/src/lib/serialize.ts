@@ -1,18 +1,34 @@
 import { listingProgressPct, marketCapCents, priceCentiCents, priceCents } from '@stockwars/config';
-import type { Holding, Stock, Trade, User } from '@stockwars/db';
+import type { Holding, PrestigeTier, Stock, Trade, User } from '@stockwars/db';
 import type { MeUser } from '@stockwars/types';
+import { effectiveBadge } from '../services/badges.js';
 
 /**
  * Strip clerkId and other internal fields before returning a user to the client.
  * BigInt cents are serialized as numeric strings so JSON survives them.
+ *
+ * `isVip` is supplied by the caller (computed once per request via the
+ * isVip() service helper) — keeping it as a parameter here means this
+ * pure serializer doesn't need to reach into the Subscription table.
+ *
+ * `prestigeBadges` is the live tier list (Mythic only included when
+ * not revoked). Caller passes the array so we don't reach into the
+ * UserBadge table from here.
  */
-export function toMeUser(user: User): MeUser & { cashBalance: string } {
+export function toMeUser(
+  user: User,
+  isVip: boolean,
+  prestigeBadges: PrestigeTier[] = [],
+): MeUser & { cashBalance: string } {
   return {
     id: user.id,
     username: user.username,
     email: user.email,
     cashBalance: user.cashBalance.toString() as unknown as MeUser['cashBalance'],
     isAdmin: user.isAdmin,
+    // Phase 6 follow-up: watcher role surfaced so the web app can hide
+    // write affordances for read-only admins.
+    isWatcher: user.isWatcher,
     hasPurchasedStarterPack: user.hasPurchasedStarterPack,
     referralCode: user.referralCode,
     referralCount: user.referralCount,
@@ -21,6 +37,25 @@ export function toMeUser(user: User): MeUser & { cashBalance: string } {
     createdAt: user.createdAt,
     accountClaimedAt: user.accountClaimedAt,
     cosmeticUnlockedAt: user.cosmeticUnlockedAt,
+    // Phase 6 follow-up: ban state surfaced for the BanOverlay. The
+    // auth middleware lets /api/me through for banned users so the
+    // client can render the overlay instead of being silently 403'd.
+    isBanned: user.isBanned,
+    banReason: user.banReason,
+    activeBanUntil: user.activeBanUntil,
+    // Phase 6.6: comment-only ban window. The BanOverlay also gates
+    // on this so a comment ban becomes an impassable lockout end-to-
+    // end (was previously letting the user navigate around it).
+    commentBannedUntil: user.commentBannedUntil,
+    // Phase 7 cosmetics + VIP entitlement.
+    isVip,
+    vipUsernameColor: user.vipUsernameColor,
+    vipUsernameGlow: user.vipUsernameGlow,
+    vipBadgeIds: user.vipBadgeIds,
+    profileImageUrl: user.profileImageUrl,
+    prestigeBadges,
+    equippedBadge: user.equippedBadge,
+    effectiveBadge: effectiveBadge(user.equippedBadge, prestigeBadges),
   } as MeUser & { cashBalance: string };
 }
 
@@ -55,6 +90,19 @@ export type StockDTO = {
   createdAt: string;
   lastTradedAt: string;
   listedAt: string | null;
+  // Phase 7: VIP creator persistence. `isVerified` is the lime-check
+  // flag; the custom* fields drive the StockImage tile's color +
+  // glyph and the optional 200-char description. Persisted across
+  // creator's VIP lapses (intentional — punishing the stock for the
+  // creator's payment lapse feels bad).
+  isVerified: boolean;
+  customColorPrimary: string | null;
+  customColorAccent: string | null;
+  customGlyphId: string | null;
+  customDescription: string | null;
+  /** VIP-uploaded stock tile image URL. When set, supersedes the
+   *  color/glyph palette and the auto-generated default tile. */
+  customImageUrl: string | null;
 };
 
 export function toStockDTO(stock: Stock): StockDTO {
@@ -80,10 +128,22 @@ export function toStockDTO(stock: Stock): StockDTO {
     likeCount: stock.likeCount,
     viewerCount: stock.viewerCount,
     status: stock.status,
-    listingProgressPct: listingProgressPct(stock.cashIn),
+    // Listing is one-way: once `listedAt` is set, the stock stays
+    // LISTED forever (no code path downgrades it; only an admin
+    // force-delete sets REMOVED). Pin the progress to 100 in that
+    // case so the UI doesn't slide a "graduated" progress bar back
+    // down when the price drops on a listed stock — that read as
+    // "unlisted" to a user even though the status was unchanged.
+    listingProgressPct: stock.listedAt ? 100 : listingProgressPct(stock.cashIn),
     createdAt: stock.createdAt.toISOString(),
     lastTradedAt: stock.lastTradedAt.toISOString(),
     listedAt: stock.listedAt ? stock.listedAt.toISOString() : null,
+    isVerified: stock.isVerified,
+    customColorPrimary: stock.customColorPrimary,
+    customColorAccent: stock.customColorAccent,
+    customGlyphId: stock.customGlyphId,
+    customDescription: stock.customDescription,
+    customImageUrl: stock.customImageUrl,
   };
 }
 
@@ -128,7 +188,11 @@ export type TradeDTO = {
   id: string;
   userId: string;
   stockId: string;
-  type: 'BUY' | 'SELL';
+  // Phase 6: FORCE_LIQUIDATION is a settlement row written by admin
+  // force-delete actions. User-facing list endpoints filter to BUY|SELL
+  // before serializing; this widens the type so the helper still works
+  // for admin/audit views that include the settlement rows.
+  type: 'BUY' | 'SELL' | 'FORCE_LIQUIDATION';
   shares: string;
   pricePerShareCents: string;
   totalCents: string;

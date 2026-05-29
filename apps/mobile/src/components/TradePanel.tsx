@@ -12,9 +12,10 @@ import { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useApi } from '../lib/api';
 import { withAlpha } from '../lib/colors';
+import { haptics } from '../lib/haptics';
 import { colors, radius, spacing } from '../lib/theme';
-import { OrbitLoaderMini } from './OrbitLoader';
 import { Segmented } from './Segmented';
+import { StockWarsDots } from './StockWarsDots';
 
 const FEE_BPS = BigInt(Math.round(TRADING_FEE_PCT * 10_000));
 
@@ -189,8 +190,13 @@ export function TradePanel({ detail, cashBalanceCents, onTraded }: Props) {
       });
       setLast(res);
       setInput('');
+      // Heavy "thunk" haptic when a trade fills — biggest, most
+      // earned-feeling pulse in the app. Mirrors a real trading
+      // terminal's confirmation tactile cue.
+      haptics.heavy();
       await onTraded();
     } catch (err) {
+      haptics.error();
       if (err instanceof ApiError) {
         const body = err.body as {
           error?: string;
@@ -308,7 +314,7 @@ export function TradePanel({ detail, cashBalanceCents, onTraded }: Props) {
         ]}
       >
         {busy ? (
-          <OrbitLoaderMini />
+          <StockWarsDots size="md" />
         ) : (
           <Text style={styles.ctaText}>
             {side === 'buy' ? `Buy $${detail.stock.ticker}` : `Sell $${detail.stock.ticker}`}

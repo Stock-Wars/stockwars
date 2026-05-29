@@ -17,6 +17,7 @@ const BanBody = z.object({
 const ModListQuery = z.object({
   cursor: z.string().min(1).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),
+  q: z.string().max(200).optional(),
 });
 
 export async function adminRoutes(app: FastifyInstance): Promise<void> {
@@ -47,6 +48,14 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
 
   app.get('/api/admin/comments', async (req, reply) => {
     const admin = requireUser(req);
+    // Phase 6 follow-up: watchers get read access to admin lists.
+    // Pass `isAdmin: true` to the service so its NotAdminError check
+    // is bypassed for read-only flows; the route layer is the new
+    // authority for admin/watcher gating.
+    if (!admin.isAdmin && !admin.isWatcher) {
+      reply.code(403).send({ error: 'admin_only' });
+      return reply;
+    }
     const parsed = ModListQuery.safeParse(req.query);
     if (!parsed.success) {
       reply.code(400).send({ error: 'invalid_query', issues: parsed.error.flatten() });
@@ -54,9 +63,10 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     }
     try {
       return await listRecentCommentsForMod({
-        isAdmin: admin.isAdmin,
+        isAdmin: true,
         cursor: parsed.data.cursor ?? null,
         limit: parsed.data.limit,
+        q: parsed.data.q ?? null,
       });
     } catch (err) {
       if (err instanceof NotAdminError) {
@@ -69,13 +79,17 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
 
   app.get('/api/admin/mod-log', async (req, reply) => {
     const admin = requireUser(req);
+    if (!admin.isAdmin && !admin.isWatcher) {
+      reply.code(403).send({ error: 'admin_only' });
+      return reply;
+    }
     const parsed = ModListQuery.safeParse(req.query);
     if (!parsed.success) {
       reply.code(400).send({ error: 'invalid_query', issues: parsed.error.flatten() });
       return reply;
     }
     try {
-      const rows = await listModLog({ isAdmin: admin.isAdmin, limit: parsed.data.limit });
+      const rows = await listModLog({ isAdmin: true, limit: parsed.data.limit });
       return { rows };
     } catch (err) {
       if (err instanceof NotAdminError) {

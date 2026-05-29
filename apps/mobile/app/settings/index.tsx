@@ -4,9 +4,11 @@ import {
   type SubscriptionStatusResponse,
   formatDollars,
 } from '@stockwars/api-client';
+import { VIP_USERNAME_COLORS } from '@stockwars/config';
 import { Stack, useRouter } from 'expo-router';
 import {
   ChevronLeft,
+  ChevronRight,
   Crown,
   KeyRound,
   LogOut,
@@ -15,18 +17,21 @@ import {
   Trash2,
   User,
 } from 'lucide-react-native';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { EditableAvatar } from '../../src/components/EditableAvatar';
 import { NotificationsSection } from '../../src/components/NotificationsSection';
-import { OrbitLoaderMini, OrbitLoaderScreen } from '../../src/components/OrbitLoader';
+import { OrbitLoaderScreen } from '../../src/components/OrbitLoader';
+import { StockWarsDots } from '../../src/components/StockWarsDots';
+import { StyledUsername } from '../../src/components/StyledUsername';
 import { VipPromptModal } from '../../src/components/VipPromptModal';
 import { useApi } from '../../src/lib/api';
 import { withAlpha } from '../../src/lib/colors';
+import { haptics } from '../../src/lib/haptics';
 import { openInAppCheckout } from '../../src/lib/in-app-checkout';
 import { useSession } from '../../src/lib/session';
 import { colors, radius, spacing } from '../../src/lib/theme';
-import { useDeferredLoading } from '../../src/lib/use-deferred-loading';
 import { useSafeBack } from '../../src/lib/use-safe-back';
 
 /**
@@ -54,9 +59,18 @@ export default function SettingsScreen() {
 
   const [subscription, setSubscription] = useState<SubscriptionStatusResponse | null>(null);
   const [purchases, setPurchases] = useState<PurchaseRow[]>([]);
+  const [purchaseCursor, setPurchaseCursor] = useState<string | null>(null);
+  const [loadingMorePurchases, setLoadingMorePurchases] = useState(false);
   const [loadingBilling, setLoadingBilling] = useState(true);
   const [busy, setBusy] = useState(false);
   const [vipPromptOpen, setVipPromptOpen] = useState(false);
+
+  // Paginated billing history: first page shows 4 rows so the
+  // section stays scannable even for whales with dozens of pack
+  // purchases. "Load more" pulls the next 4 via cursor — the same
+  // page size keeps the visible row count climbing in even steps
+  // rather than dropping a big batch on the user.
+  const PURCHASE_PAGE_SIZE = 4;
 
   const loadBilling = useCallback(async () => {
     setLoadingBilling(true);
@@ -64,27 +78,53 @@ export default function SettingsScreen() {
       const [subRes, purchaseRes] = await Promise.all([
         api.getMySubscription().catch(() => ({ subscription: null })),
         api
-          .getMyPurchases({ limit: 10 })
+          .getMyPurchases({ limit: PURCHASE_PAGE_SIZE })
           .catch(() => ({ items: [] as PurchaseRow[], nextCursor: null })),
       ]);
       setSubscription(subRes.subscription);
       setPurchases(purchaseRes.items);
+      setPurchaseCursor(purchaseRes.nextCursor);
     } finally {
       setLoadingBilling(false);
     }
   }, [api]);
 
+  const loadMorePurchases = useCallback(async () => {
+    if (!purchaseCursor || loadingMorePurchases) return;
+    setLoadingMorePurchases(true);
+    try {
+      const res = await api.getMyPurchases({
+        limit: PURCHASE_PAGE_SIZE,
+        cursor: purchaseCursor,
+      });
+      setPurchases((prev) => [...prev, ...res.items]);
+      setPurchaseCursor(res.nextCursor);
+    } catch (err) {
+      console.warn('[stockwars] loadMorePurchases failed', err);
+    } finally {
+      setLoadingMorePurchases(false);
+    }
+  }, [api, purchaseCursor, loadingMorePurchases]);
+
   useEffect(() => {
     void loadBilling();
   }, [loadBilling]);
 
-  const showLoader = useDeferredLoading(session.state.kind !== 'ready');
   if (session.state.kind !== 'ready') {
-    return showLoader ? <OrbitLoaderScreen /> : null;
+    return <OrbitLoaderScreen />;
   }
   const { user } = session.state;
   const isClaimed = user.accountClaimedAt !== null;
   const isVip = user.isVip;
+
+  function handleSwitchAccount() {
+    haptics.tap();
+    // Push to the dedicated page — no sign-out yet. The sign-out is
+    // atomic with the new sign-in inside `/auth/sign-in`, so back-
+    // navigation from anywhere in this flow returns the user to
+    // their original session.
+    router.push('/settings/switch-account');
+  }
 
   async function handleSignOut() {
     Alert.alert('Sign out?', 'You can sign back in any time.', [
@@ -181,32 +221,40 @@ export default function SettingsScreen() {
         <AccountSection user={user} clerkUserLoaded={Boolean(clerkUser)} />
 
         <Section title="VIP customization" subtitle={isVip ? null : 'VIP only · unlock'}>
-          <FieldRow icon={Crown} label="Profile picture" value="Web only this drop" disabled />
-          <Text style={styles.sectionCopy}>
-            Click Edit on any stock to upload a custom tile, pick a color palette + display-name
-            font, or toggle the verified checkmark.
-          </Text>
-          {!isVip ? (
-            <Pressable
-              onPress={() => setVipPromptOpen(true)}
-              style={({ pressed }) => [styles.unlockBtn, pressed ? styles.unlockBtnPressed : null]}
-            >
-              <Crown color={colors.background} size={16} strokeWidth={2.5} />
-              <Text style={styles.unlockBtnText}>Unlock VIP</Text>
-            </Pressable>
-          ) : null}
+          {isVip ? (
+            <VipCustomization
+              user={user}
+              isVip={isVip}
+              onChange={() => void session.reload()}
+              onLockedTap={() => setVipPromptOpen(true)}
+            />
+          ) : (
+            <>
+              <FieldRow icon={Crown} label="Profile picture" value="Web only this drop" disabled />
+              <Text style={styles.sectionCopy}>
+                Click Edit on any stock to upload a custom tile, pick a color palette + display-name
+                font, or toggle the verified checkmark.
+              </Text>
+              <Pressable
+                onPress={() => setVipPromptOpen(true)}
+                style={({ pressed }) => [
+                  styles.unlockBtn,
+                  pressed ? styles.unlockBtnPressed : null,
+                ]}
+              >
+                <Crown color={colors.background} size={16} strokeWidth={2.5} />
+                <Text style={styles.unlockBtnText}>Unlock VIP</Text>
+              </Pressable>
+            </>
+          )}
         </Section>
 
         <NotificationsSection />
 
         <Section title="Billing" subtitle="VIP subscription and purchase history.">
           <View style={styles.billingHero}>
-            <View style={styles.vipBadge}>
-              <Crown
-                color={isVip ? colors.background : colors.textSecondary}
-                size={14}
-                strokeWidth={2.5}
-              />
+            <View style={[styles.vipBadge, isVip ? styles.vipBadgeActive : null]}>
+              <Crown color={isVip ? '#FFFFFF' : colors.textSecondary} size={14} strokeWidth={2.5} />
               <Text style={[styles.vipBadgeText, isVip ? styles.vipBadgeTextActive : null]}>
                 {isVip ? 'VIP active' : 'No VIP'}
               </Text>
@@ -231,10 +279,10 @@ export default function SettingsScreen() {
             </Pressable>
           </View>
 
-          <Text style={styles.subSectionLabel}>All purchases</Text>
+          <Text style={styles.subSectionLabel}>Recent purchases</Text>
           {loadingBilling ? (
             <View style={{ alignItems: 'center', paddingVertical: spacing.lg }}>
-              <OrbitLoaderMini />
+              <StockWarsDots size="md" />
             </View>
           ) : purchases.length === 0 ? (
             <Text style={styles.emptyCopy}>No purchases yet.</Text>
@@ -253,9 +301,54 @@ export default function SettingsScreen() {
                   <Text style={styles.purchaseAmount}>${(p.amountCents / 100).toFixed(2)}</Text>
                 </View>
               ))}
+              {purchaseCursor ? (
+                <Pressable
+                  onPress={() => void loadMorePurchases()}
+                  disabled={loadingMorePurchases}
+                  style={({ pressed }) => [
+                    styles.loadMoreBtn,
+                    pressed && !loadingMorePurchases ? styles.loadMoreBtnPressed : null,
+                    loadingMorePurchases ? styles.loadMoreBtnBusy : null,
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Load more purchases"
+                >
+                  {loadingMorePurchases ? (
+                    <StockWarsDots size="sm" />
+                  ) : (
+                    <Text style={styles.loadMoreBtnText}>Load more</Text>
+                  )}
+                </Pressable>
+              ) : null}
             </View>
           )}
         </Section>
+
+        <Section title="Safety">
+          <NavRow
+            label="Blocked users"
+            sub="Hide stocks and comments from accounts you've blocked"
+            onPress={() => router.push('/settings/blocked')}
+          />
+          <NavRow
+            label="My reports"
+            sub="See the status of moderation reports you've filed"
+            onPress={() => router.push('/settings/reports')}
+          />
+        </Section>
+
+        {isClaimed ? (
+          <Section
+            title="Switch account"
+            subtitle="Sign in to a different account, or add a new one."
+          >
+            <NavRow
+              label="Switch account"
+              sub="Sign in to a different account, or add a new one"
+              onPress={handleSwitchAccount}
+            />
+          </Section>
+        ) : null}
 
         {isClaimed ? (
           <Section
@@ -306,11 +399,172 @@ export default function SettingsScreen() {
   );
 }
 
+function VipCustomization({
+  user,
+  isVip,
+  onChange,
+  onLockedTap,
+}: {
+  user: {
+    vipUsernameColor: string | null;
+    username: string;
+    profileImageUrl: string | null;
+  };
+  isVip: boolean;
+  onChange: () => void;
+  onLockedTap: () => void;
+}) {
+  const api = useApi();
+  const [color, setColor] = useState<string | null>(user.vipUsernameColor);
+  const [error, setError] = useState<string | null>(null);
+  const [profileImageUrl, setProfileImageUrl] = useState<string | null>(user.profileImageUrl);
+  // Tracks the most recent picked color so out-of-order API
+  // responses don't revert the preview to a stale value when the
+  // user taps swatches faster than the network round-trip.
+  const pickTokenRef = useRef(0);
+  const latestColorRef = useRef<string | null>(user.vipUsernameColor);
+
+  async function pickColor(next: string | null) {
+    pickTokenRef.current += 1;
+    const token = pickTokenRef.current;
+    latestColorRef.current = next;
+    setColor(next);
+    setError(null);
+    haptics.selection();
+    try {
+      // Glow has been removed but we keep the column on the user
+      // row idle (no client-side effect). The patch only sends color.
+      await api.patchMyCosmetics({ vipUsernameColor: next });
+      if (token === pickTokenRef.current) onChange();
+    } catch (err) {
+      console.warn('[stockwars] vipUsernameColor patch failed', err);
+      // Only revert if no newer pick has happened — otherwise the
+      // user's most recent intent should win regardless of which
+      // earlier request failed.
+      if (token === pickTokenRef.current) {
+        setColor(latestColorRef.current);
+        setError("Couldn't save color — try again.");
+      }
+    }
+  }
+
+  return (
+    <View style={{ gap: spacing.md }}>
+      <View style={styles.vipPreviewCard}>
+        <Text style={styles.vipPreviewLabel}>Profile picture</Text>
+        <View style={styles.vipAvatarRow}>
+          <EditableAvatar
+            username={user.username}
+            imageUrl={profileImageUrl}
+            isVip={isVip}
+            size={72}
+            onUploaded={(url) => {
+              setProfileImageUrl(url);
+              onChange();
+            }}
+            onLockedTap={onLockedTap}
+          />
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={styles.vipPreviewAvatarHint}>
+              Tap to upload a new photo. Square crops work best.
+            </Text>
+          </View>
+        </View>
+
+        <View style={styles.vipPreviewDivider} />
+
+        <Text style={styles.vipPreviewLabel}>Live preview</Text>
+        <View style={styles.vipPreviewStage}>
+          <StyledUsername
+            username={user.username}
+            cosmetics={{ vipUsernameColor: color }}
+            style={styles.vipPreviewUsername}
+          />
+        </View>
+        <Text style={styles.vipPreviewHint}>
+          {color
+            ? 'This is how your handle renders everywhere — comments, leaderboards, profile.'
+            : 'Pick a color to style your handle across the app.'}
+        </Text>
+      </View>
+
+      <View>
+        <Text style={styles.subSectionLabel}>Username color</Text>
+        <View style={styles.swatchGrid}>
+          <Pressable
+            onPress={() => void pickColor(null)}
+            style={[styles.swatchReset, color === null ? styles.swatchActive : null]}
+            accessibilityLabel="Default color"
+          >
+            <Text style={styles.swatchResetLabel}>Default</Text>
+          </Pressable>
+          {VIP_USERNAME_COLORS.map((c) => {
+            const isActive = color === c;
+            const isFx = c.startsWith('fx:');
+            // Render an explicit inner <View> with all swatch styling
+            // inlined as a single object literal (no merge array, no
+            // referenced StyleSheet entries). The merged-array path
+            // was dropping the backgroundColor on the new arch on
+            // basics, leaving them as the dark surface. This pattern
+            // is unambiguous to the bridge.
+            return (
+              <Pressable
+                key={c}
+                onPress={() => void pickColor(c)}
+                hitSlop={4}
+                accessibilityLabel={`Pick ${c}`}
+              >
+                <View
+                  style={{
+                    width: 40,
+                    height: 40,
+                    borderRadius: 20,
+                    borderWidth: 2,
+                    // Two pixels of textPrimary border when active is
+                    // enough of a visual cue. The previous version
+                    // also scaled the swatch up 8% via `transform`,
+                    // but RN's `_validateTransforms` crashed with
+                    // "forEach of null" when the conditional flipped
+                    // back to a falsy value on the new architecture
+                    // — the bridge serialized the diff as `transform:
+                    // null` and choked. Skipping transform entirely
+                    // sidesteps the bug.
+                    borderColor: isActive ? colors.textPrimary : 'transparent',
+                    backgroundColor: isFx ? '#0A0E1A' : c,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    overflow: 'hidden',
+                  }}
+                >
+                  {isFx ? (
+                    <StyledUsername
+                      username=""
+                      prefix="@"
+                      cosmetics={{ vipUsernameColor: c }}
+                      style={styles.swatchFxText}
+                    />
+                  ) : null}
+                </View>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+
+      <Text style={styles.sectionCopy}>
+        Profile picture, custom stock tiles, and display-name fonts live on web this drop.
+      </Text>
+
+      {error ? <Text style={styles.error}>{error}</Text> : null}
+    </View>
+  );
+}
+
 function AccountSection({
   user,
   clerkUserLoaded,
 }: {
-  user: { username: string; email: string | null };
+  user: { username: string; email: string | null; vipUsernameColor: string | null };
   clerkUserLoaded: boolean;
 }) {
   const { user: clerkUser } = useUser();
@@ -373,7 +627,7 @@ function AccountSection({
                 />
               </View>
             ) : (
-              <Text style={styles.fieldValue}>@{user.username}</Text>
+              <StyledUsername username={user.username} cosmetics={user} style={styles.fieldValue} />
             )}
           </View>
           {editingField === 'username' ? (
@@ -394,7 +648,7 @@ function AccountSection({
                 style={[styles.fieldActionBtn, styles.fieldActionPrimary]}
               >
                 {busy ? (
-                  <OrbitLoaderMini />
+                  <StockWarsDots size="md" tone="onLime" />
                 ) : (
                   <Text style={styles.fieldActionPrimaryText}>Save</Text>
                 )}
@@ -516,6 +770,33 @@ function FieldRow({
   );
 }
 
+function NavRow({
+  label,
+  sub,
+  onPress,
+}: {
+  label: string;
+  sub?: string;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      onPress={() => {
+        haptics.light();
+        onPress();
+      }}
+      style={({ pressed }) => [styles.navRow, pressed ? styles.navRowPressed : null]}
+      accessibilityRole="button"
+    >
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text style={styles.navRowLabel}>{label}</Text>
+        {sub ? <Text style={styles.navRowSub}>{sub}</Text> : null}
+      </View>
+      <ChevronRight color={colors.textSecondary} size={16} strokeWidth={2.25} />
+    </Pressable>
+  );
+}
+
 function labelForPurchase(p: PurchaseRow): string {
   if (!p.packTier) return 'VIP subscription';
   const usd = (p.amountCents / 100).toFixed(2);
@@ -536,7 +817,18 @@ const styles = StyleSheet.create({
   chromeBtn: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
   chromeTitle: { color: colors.textPrimary, fontSize: 17, fontWeight: '700' },
 
-  scroll: { padding: spacing.lg, gap: spacing.xl, paddingBottom: spacing['3xl'] },
+  // Long-form settings content caps at 720 px on tablet so the
+  // copy stays readable instead of stretching across a 1024 px
+  // iPad in landscape. `alignSelf: stretch` is the default, so
+  // dropping `maxWidth` on phones gives full-width naturally.
+  scroll: {
+    padding: spacing.lg,
+    gap: spacing.xl,
+    paddingBottom: spacing['3xl'],
+    width: '100%',
+    maxWidth: 720,
+    alignSelf: 'center',
+  },
   h1: { color: colors.textPrimary, fontSize: 34, fontWeight: '800', letterSpacing: -0.5 },
 
   section: { gap: spacing.md },
@@ -551,6 +843,96 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   sectionCopy: { color: colors.textSecondary, fontSize: 13, padding: spacing.md, lineHeight: 18 },
+  error: { color: colors.danger, fontSize: 12, paddingHorizontal: spacing.md },
+
+  vipPreviewCard: {
+    backgroundColor: colors.background,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: spacing.xl,
+    margin: spacing.md,
+    marginBottom: 0,
+    alignItems: 'center',
+    gap: spacing.sm,
+    overflow: 'visible',
+  },
+  vipPreviewLabel: {
+    fontFamily: 'Menlo',
+    fontSize: 10,
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+    color: colors.textSecondary,
+    alignSelf: 'flex-start',
+  },
+  vipPreviewStage: {
+    height: 88,
+    minHeight: 88,
+    minWidth: 220,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: spacing.lg,
+  },
+  vipPreviewUsername: { fontSize: 30, fontWeight: '800', fontFamily: 'Menlo' },
+  vipAvatarRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    alignSelf: 'stretch',
+    paddingTop: spacing.xs,
+  },
+  vipPreviewAvatarHint: {
+    color: colors.textSecondary,
+    fontSize: 12,
+    lineHeight: 16,
+  },
+  vipPreviewDivider: {
+    alignSelf: 'stretch',
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: colors.border,
+    marginVertical: spacing.sm,
+  },
+  vipPreviewHint: {
+    color: colors.textSecondary,
+    fontSize: 12,
+    textAlign: 'center',
+    lineHeight: 16,
+  },
+
+  swatchGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    paddingHorizontal: spacing.md,
+    paddingTop: spacing.sm,
+  },
+  swatchFxText: {
+    fontSize: 24,
+    fontWeight: '800',
+    fontFamily: 'Menlo',
+  },
+  swatchActive: {
+    borderColor: colors.textPrimary,
+  },
+  swatchReset: {
+    paddingHorizontal: spacing.md,
+    height: 32,
+    borderRadius: radius.full,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surfaceElev,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  swatchResetLabel: {
+    fontFamily: 'Menlo',
+    fontSize: 10,
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+    color: colors.textPrimary,
+    fontWeight: '700',
+  },
+
   subSectionLabel: {
     fontFamily: 'Menlo',
     fontSize: 10,
@@ -560,6 +942,20 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
     marginTop: spacing.sm,
   },
+
+  navRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.md,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+    minHeight: 56,
+  },
+  navRowPressed: { backgroundColor: withAlpha(colors.primary, 0.05) },
+  navRowLabel: { color: colors.textPrimary, fontSize: 14, fontWeight: '600' },
+  navRowSub: { color: colors.textSecondary, fontSize: 12, marginTop: 2 },
 
   fieldRow: {
     flexDirection: 'row',
@@ -654,7 +1050,12 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     fontFamily: 'Menlo',
   },
-  vipBadgeTextActive: { color: colors.background },
+  vipBadgeTextActive: { color: '#FFFFFF' },
+  vipBadgeActive: {
+    backgroundColor: withAlpha(colors.primary, 0.18),
+    borderWidth: 1,
+    borderColor: withAlpha(colors.primary, 0.5),
+  },
   billingCopy: { color: colors.textSecondary, fontSize: 13, lineHeight: 18, marginTop: 4 },
   vipManageBtn: {
     marginTop: spacing.sm,
@@ -681,6 +1082,30 @@ const styles = StyleSheet.create({
   purchaseTitle: { color: colors.textPrimary, fontSize: 14, fontWeight: '600' },
   purchaseSub: { color: colors.textSecondary, fontSize: 12, marginTop: 2 },
   purchaseAmount: { color: colors.textPrimary, fontFamily: 'Menlo', fontSize: 13 },
+
+  loadMoreBtn: {
+    alignSelf: 'center',
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm,
+    borderRadius: radius.full,
+    backgroundColor: colors.surfaceElev,
+    borderWidth: 1,
+    borderColor: colors.border,
+    marginTop: spacing.sm,
+    minWidth: 120,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  loadMoreBtnPressed: { borderColor: withAlpha(colors.primary, 0.5) },
+  loadMoreBtnBusy: { opacity: 0.6 },
+  loadMoreBtnText: {
+    color: colors.textPrimary,
+    fontFamily: 'Menlo',
+    fontSize: 12,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+    textTransform: 'uppercase',
+  },
 
   dangerBtn: {
     flexDirection: 'row',

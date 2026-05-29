@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireUser } from '../middleware/auth.js';
+import { requireNotBanned } from '../middleware/require-not-banned.js';
 import {
   CommentBannedError,
   CommentNotFoundError,
@@ -40,6 +41,8 @@ const DeleteQuery = z.object({
 
 export async function commentRoutes(app: FastifyInstance): Promise<void> {
   app.post('/api/stocks/:stockId/comments', async (req, reply) => {
+    const ok = await requireNotBanned(req, reply);
+    if (!ok) return reply;
     const user = requireUser(req);
     const { stockId } = req.params as { stockId: string };
     const parsed = PostCommentBody.safeParse(req.body);
@@ -151,6 +154,8 @@ export async function commentRoutes(app: FastifyInstance): Promise<void> {
    * Returns the updated counts so the client can re-render.
    */
   app.put('/api/comments/:commentId/reaction', async (req, reply) => {
+    const ok = await requireNotBanned(req, reply);
+    if (!ok) return reply;
     const user = requireUser(req);
     const { commentId } = req.params as { commentId: string };
     const parsed = ReactionBody.safeParse(req.body);

@@ -2,7 +2,7 @@
 
 import { useAuthedApi } from '@/lib/use-authed-api';
 import type { DiscoveryFeedResponse, DiscoveryFilter } from '@stockwars/api-client';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 const PAGE_SIZE = 20;
 
@@ -33,6 +33,21 @@ export function useDiscoveryFeed(
     error: null,
     cursor: null,
   });
+  // Mirror the latest cursor in a ref so `loadMore` can read it
+  // synchronously. The earlier implementation tried to read it via
+  // a setState updater, which React 18 may defer past the
+  // surrounding synchronous code (and double-fire in strict mode) —
+  // result: `loadMore` saw `cursor === null` every time and the
+  // button never advanced.
+  const cursorRef = useRef<string | null>(null);
+  useEffect(() => {
+    cursorRef.current = state.cursor;
+  }, [state.cursor]);
+  // Guard against overlapping load-more invocations (rapid clicks
+  // or a button that ignores `disabled`). Without this, two
+  // concurrent loadMore calls both read the same cursor and append
+  // duplicate items.
+  const inflightRef = useRef(false);
 
   const fetchPage = useCallback(
     async (cursor: string | null) => {
@@ -78,28 +93,27 @@ export function useDiscoveryFeed(
   }, [fetchPage]);
 
   const loadMore = useCallback(() => {
+    if (inflightRef.current) return;
+    const nextCursor = cursorRef.current;
+    if (!nextCursor) return;
+    inflightRef.current = true;
     setState((s) => ({ ...s, loading: true }));
     (async () => {
-      let nextCursor: string | null = null;
-      setState((s) => {
-        nextCursor = s.cursor;
-        return s;
-      });
-      if (!nextCursor) {
-        setState((s) => ({ ...s, loading: false }));
-        return;
+      try {
+        const res = await fetchPage(nextCursor);
+        if (res === null) {
+          setState((s) => ({ ...s, loading: false, error: 'Could not load more.' }));
+          return;
+        }
+        setState((s) => ({
+          items: [...s.items, ...res.items],
+          loading: false,
+          error: null,
+          cursor: res.nextCursor,
+        }));
+      } finally {
+        inflightRef.current = false;
       }
-      const res = await fetchPage(nextCursor);
-      if (res === null) {
-        setState((s) => ({ ...s, loading: false, error: 'Could not load more.' }));
-        return;
-      }
-      setState((s) => ({
-        items: [...s.items, ...res.items],
-        loading: false,
-        error: null,
-        cursor: res.nextCursor,
-      }));
     })();
   }, [fetchPage]);
 

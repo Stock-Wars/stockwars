@@ -1,4 +1,5 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { haptics } from '../lib/haptics';
 import { colors, radius, spacing } from '../lib/theme';
 
 export type SegmentedOption<T extends string> = {
@@ -41,7 +42,10 @@ export function Segmented<T extends string>({
           return (
             <Pressable
               key={opt.key}
-              onPress={() => onChange(opt.key)}
+              onPress={() => {
+                if (opt.key !== value) haptics.selection();
+                onChange(opt.key);
+              }}
               style={[styles.pillBtn, active ? styles.pillActive : null]}
               accessibilityRole="button"
               accessibilityState={{ selected: active }}
@@ -70,7 +74,10 @@ export function Segmented<T extends string>({
         return (
           <Pressable
             key={opt.key}
-            onPress={() => onChange(opt.key)}
+            onPress={() => {
+              if (opt.key !== value) haptics.selection();
+              onChange(opt.key);
+            }}
             style={[styles.borderedBtn, !last ? styles.borderedDivider : null, activeStyle]}
             accessibilityRole="button"
             accessibilityState={{ selected: active }}

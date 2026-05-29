@@ -1,5 +1,6 @@
 'use client';
 
+import { OrbitLoaderInline } from '@/components/orbit-loader';
 import { setPendingGuestMergeToken } from '@/lib/pending-guest-merge';
 import { useAuthedApi } from '@/lib/use-authed-api';
 import { useClerk, useUser } from '@clerk/nextjs';
@@ -69,7 +70,7 @@ export function GuestAwareClerkShell({ children }: { children: React.ReactNode }
   }, [needsSignOut, signOut, api]);
 
   if (!isLoaded || needsSignOut) {
-    return <p className="text-sm text-brand-textSecondary">Loading…</p>;
+    return <OrbitLoaderInline />;
   }
   return <>{children}</>;
 }

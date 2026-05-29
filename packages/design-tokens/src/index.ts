@@ -1,15 +1,4 @@
-export const colors = {
-  primary: '#C4FF00', // electric lime
-  background: '#0A0E1A', // midnight
-  surface: '#131829', // cards, panels
-  surfaceElev: '#1C2238', // modals, dropdowns
-  border: '#252B42',
-  textPrimary: '#F2F4FF',
-  textSecondary: '#8B92B0',
-  success: '#34D399', // up
-  danger: '#F87171', // down
-  goldAccent: '#FBBF24', // top stocks, achievements
-} as const;
+export { colors, type ColorToken } from './colors';
 
 export const typography = {
   display: 'Space Grotesk',
@@ -35,6 +24,13 @@ export const radius = {
   full: 9999,
 } as const;
 
-export type ColorToken = keyof typeof colors;
 export type SpacingToken = keyof typeof spacing;
 export type RadiusToken = keyof typeof radius;
+
+export {
+  generateStockImageDataUri,
+  generateStockImageSvg,
+  __TEST_HASH,
+  __TEST_PALETTES,
+  type StockImageOptions,
+} from './stock-image';

@@ -1,6 +1,7 @@
 import { Pressable, StyleSheet, Text, type ViewStyle } from 'react-native';
+import { haptics } from '../lib/haptics';
 import { colors, radius, spacing } from '../lib/theme';
-import { OrbitLoaderMini } from './OrbitLoader';
+import { StockWarsDots } from './StockWarsDots';
 
 type Variant = 'primary' | 'secondary' | 'ghost' | 'danger';
 
@@ -15,9 +16,22 @@ type Props = {
 
 export function Button({ label, onPress, variant = 'primary', loading, disabled, style }: Props) {
   const isDisabled = disabled || loading;
+  // Every Button press fires a medium "tap" haptic — danger variants
+  // get a warning notification instead so the body knows it's about
+  // to do something irreversible before the eyes register the modal.
+  const handlePress = onPress
+    ? () => {
+        if (variant === 'danger') {
+          haptics.warn();
+        } else {
+          haptics.tap();
+        }
+        onPress();
+      }
+    : undefined;
   return (
     <Pressable
-      onPress={onPress}
+      onPress={handlePress}
       disabled={isDisabled}
       style={({ pressed }) => [
         styles.base,
@@ -30,7 +44,7 @@ export function Button({ label, onPress, variant = 'primary', loading, disabled,
       accessibilityState={{ disabled: isDisabled, busy: loading }}
     >
       {loading ? (
-        <OrbitLoaderMini />
+        <StockWarsDots size="md" tone={variant === 'primary' ? 'onLime' : 'default'} />
       ) : (
         <Text style={[styles.label, variantLabel[variant]]}>{label}</Text>
       )}

@@ -5,17 +5,20 @@ import {
   ChevronLeft,
   Settings as SettingsIcon,
   Share2,
+  ShieldAlert,
   TriangleAlert,
   UserPlus,
 } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Avatar } from '../../src/components/Avatar';
+import { EditableAvatar } from '../../src/components/EditableAvatar';
 import { MonthlyStocksBar } from '../../src/components/MonthlyStocksBar';
 import { OrbitLoaderScreen } from '../../src/components/OrbitLoader';
 import { ProfileStatsRow } from '../../src/components/ProfileStatsRow';
 import { ShareButton } from '../../src/components/ShareButton';
+import { StyledUsername } from '../../src/components/StyledUsername';
+import { VipPromptModal } from '../../src/components/VipPromptModal';
 import { useApi } from '../../src/lib/api';
 import { withAlpha } from '../../src/lib/colors';
 import { useSession } from '../../src/lib/session';
@@ -23,7 +26,6 @@ import { siteOrigin } from '../../src/lib/site-origin';
 // useClerk used to live here for the sign-out flow; now that lives
 // exclusively in /settings, so the import isn't needed.
 import { colors, radius, spacing } from '../../src/lib/theme';
-import { useDeferredLoading } from '../../src/lib/use-deferred-loading';
 import { useSafeBack } from '../../src/lib/use-safe-back';
 
 /**
@@ -50,6 +52,7 @@ export default function ProfileScreen() {
   const [publicProfile, setPublicProfile] = useState<PublicProfile | null>(null);
   const [publicLoading, setPublicLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [vipPromptOpen, setVipPromptOpen] = useState(false);
 
   const username = state.kind === 'ready' ? state.user.username : null;
 
@@ -81,9 +84,8 @@ export default function ProfileScreen() {
 
   const isLoading =
     state.kind === 'loading' || (state.kind === 'ready' && !publicProfile && publicLoading);
-  const showLoader = useDeferredLoading(isLoading);
   if (isLoading) {
-    return showLoader ? <OrbitLoaderScreen /> : null;
+    return <OrbitLoaderScreen />;
   }
 
   if (state.kind === 'error' || state.kind === 'unauthed') {
@@ -146,11 +148,23 @@ export default function ProfileScreen() {
         ) : null}
 
         <View style={styles.heroCard}>
-          <Avatar username={user.username} imageUrl={user.profileImageUrl} size={64} />
+          <EditableAvatar
+            username={user.username}
+            imageUrl={user.profileImageUrl}
+            isVip={user.isVip}
+            onUploaded={(url) => {
+              setPublicProfile((prev) => (prev ? { ...prev, profileImageUrl: url } : prev));
+              void reload();
+            }}
+            onLockedTap={() => setVipPromptOpen(true)}
+          />
           <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={styles.heroHandle} numberOfLines={1}>
-              @{user.username}
-            </Text>
+            <StyledUsername
+              username={user.username}
+              cosmetics={user}
+              style={styles.heroHandle}
+              numberOfLines={1}
+            />
             <Text style={styles.heroJoined}>Joined {joined}</Text>
           </View>
         </View>
@@ -266,6 +280,19 @@ export default function ProfileScreen() {
           <Text style={styles.viewPublicText}>View public profile</Text>
         </Pressable>
 
+        {user.isAdmin || user.isWatcher ? (
+          <Pressable
+            onPress={() => router.push('/admin')}
+            style={({ pressed }) => [styles.adminBtn, pressed ? styles.adminBtnPressed : null]}
+            accessibilityRole="button"
+          >
+            <ShieldAlert color={colors.primary} size={16} strokeWidth={2.25} />
+            <Text style={styles.adminBtnText}>
+              {user.isAdmin ? 'Admin tools' : 'Moderation queue'}
+            </Text>
+          </Pressable>
+        ) : null}
+
         {isGuest ? (
           <View style={styles.actions}>
             <Pressable
@@ -294,6 +321,7 @@ export default function ProfileScreen() {
           money only
         </Text>
       </ScrollView>
+      <VipPromptModal visible={vipPromptOpen} onClose={() => setVipPromptOpen(false)} />
     </View>
   );
 }
@@ -468,6 +496,24 @@ const styles = StyleSheet.create({
   },
   viewPublicBtnPressed: { borderColor: withAlpha(colors.primary, 0.5) },
   viewPublicText: { color: colors.textPrimary, fontWeight: '700', fontSize: 14 },
+
+  adminBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.sm,
+    backgroundColor: withAlpha(colors.primary, 0.1),
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: withAlpha(colors.primary, 0.5),
+    paddingVertical: spacing.md,
+    minHeight: 48,
+  },
+  adminBtnPressed: {
+    borderColor: colors.primary,
+    backgroundColor: withAlpha(colors.primary, 0.16),
+  },
+  adminBtnText: { color: colors.primary, fontWeight: '700', fontSize: 14 },
 
   actions: { gap: spacing.md },
   primaryBtn: {

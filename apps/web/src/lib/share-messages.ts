@@ -39,6 +39,44 @@ export type ProfileShareInput = {
   /** Signed cents. */
   netWorthCents: bigint;
   url: string;
+  /**
+   * Whether the viewer is the profile owner. Drives first-person
+   * ("i'm at $X net worth") vs third-person ("@alice's profile on
+   * Stock Wars") framing — same pattern as `LeaderboardShareInput`
+   * and `BadgeShareInput` so a stranger sharing someone else's
+   * profile never claims their net worth as their own. Optional
+   * with a `false` default to keep the safer framing on call sites
+   * that haven't been updated.
+   */
+  isSelf?: boolean;
+};
+
+export type ClanShareInput = {
+  /** The clan's URL slug — used to build the deep link. */
+  slug: string;
+  /** Display name surfaces in the message body for context. */
+  name: string;
+  /** Surfaced as social proof in some templates. */
+  memberCount: number;
+  url: string;
+};
+
+export type BadgeShareInput = {
+  /** Username whose verification collection is being shared. */
+  username: string;
+  /** Highest tier currently owned, in display-label form. `null`
+   *  when the user hasn't earned any verifications yet — the
+   *  template flips to a "no badges yet" variant in that case. */
+  highestTier: 'Bronze' | 'Silver' | 'Gold' | 'Platinum' | 'Mythic' | null;
+  /** Total verifications owned. Surfaces as social proof ("3 of 5
+   *  earned") in some templates. */
+  ownedCount: number;
+  /** Whether the viewer owns this collection. Drives first-person
+   *  ("i just hit Gold") vs third-person ("@alice hit Gold")
+   *  framing — same misclaim-avoidance as `LeaderboardShareInput`
+   *  and the profile share. */
+  isSelf: boolean;
+  url: string;
 };
 
 export type LeaderboardShareInput = {
@@ -112,10 +150,25 @@ const tradeWinMessages = (input: TradeWinShareInput): ShareTemplateMap => {
 
 const profileMessages = (input: ProfileShareInput): ShareTemplateMap => {
   const dollars = formatDollars(input.netWorthCents, { compact: true });
+  // First-person framing only when the viewer is the profile owner.
+  // Anyone else shares with third-person copy so a stranger linking
+  // someone else's profile to a group chat doesn't end up claiming
+  // their net worth as their own.
+  if (input.isSelf) {
+    return {
+      twitter: `i'm at ${dollars} net worth on Stock Wars\n\n${input.url}`,
+      discord: `my Stock Wars profile\n${input.url}`,
+      imessage: `my stock wars profile\n${input.url}`,
+      tiktok: `@${input.username} on Stock Wars\n${input.url}`,
+      snapchat: `@${input.username} on Stock Wars\n${input.url}`,
+      copy: input.url,
+      native: `@${input.username} on Stock Wars`,
+    };
+  }
   return {
-    twitter: `i'm at ${dollars} net worth on Stock Wars\n\n${input.url}`,
-    discord: `my Stock Wars profile\n${input.url}`,
-    imessage: `my stock wars profile\n${input.url}`,
+    twitter: `check out @${input.username}'s profile on Stock Wars\n\n${input.url}`,
+    discord: `@${input.username} on Stock Wars\n${input.url}`,
+    imessage: `check out @${input.username}'s profile on stock wars\n${input.url}`,
     tiktok: `@${input.username} on Stock Wars\n${input.url}`,
     snapchat: `@${input.username} on Stock Wars\n${input.url}`,
     copy: input.url,
@@ -156,11 +209,79 @@ const leaderboardMessages = (input: LeaderboardShareInput): ShareTemplateMap => 
   };
 };
 
+const badgeMessages = (input: BadgeShareInput): ShareTemplateMap => {
+  // "No verifications earned yet" branch — same first-person /
+  // third-person split as the populated branches below, but the
+  // copy reads as a tease / recruit-the-comp message instead of a
+  // flex. The destination card surfaces a "no badges yet" panel
+  // so the link previewer doesn't feel half-broken.
+  if (input.highestTier === null) {
+    if (input.isSelf) {
+      return {
+        twitter: `grinding for my first Stock Wars verification 🏅\n\n${input.url}`,
+        discord: `grinding for my first Stock Wars verification 🏅\n${input.url}`,
+        imessage: `come earn some verifications on stock wars with me\n${input.url}`,
+        tiktok: `Stock Wars verifications · grinding 🏅\n${input.url}`,
+        snapchat: `Stock Wars verifications 🏅\n${input.url}`,
+        copy: input.url,
+        native: 'Stock Wars verifications',
+      };
+    }
+    return {
+      twitter: `@${input.username} hasn't earned any Stock Wars verifications yet\n\n${input.url}`,
+      discord: `@${input.username} on Stock Wars — no verifications earned yet\n${input.url}`,
+      imessage: `@${input.username} hasn't earned any stock wars verifications yet\n${input.url}`,
+      tiktok: `@${input.username} on Stock Wars 🏅\n${input.url}`,
+      snapchat: `@${input.username} on Stock Wars\n${input.url}`,
+      copy: input.url,
+      native: `@${input.username} on Stock Wars`,
+    };
+  }
+  // First-person framing for the collection owner, third-person
+  // ("@alice hit Gold") when a stranger fires the same share button.
+  // Highest tier headlines the copy because that's the social proof
+  // most users want to flex — the OG card shows the full set anyway.
+  if (input.isSelf) {
+    return {
+      twitter: `just hit ${input.highestTier} on Stock Wars 🏅\n\n${input.url}`,
+      discord: `i'm up to **${input.highestTier}** on Stock Wars (${input.ownedCount} of 5)\n${input.url}`,
+      imessage: `i just hit ${input.highestTier.toLowerCase()} on stock wars 🏅\n${input.url}`,
+      tiktok: `${input.highestTier} badge on Stock Wars 🏅\n${input.url}`,
+      snapchat: `${input.highestTier} on Stock Wars 🏅\n${input.url}`,
+      copy: input.url,
+      native: `${input.highestTier} on Stock Wars`,
+    };
+  }
+  return {
+    twitter: `@${input.username} hit ${input.highestTier} on Stock Wars 🏅\n\n${input.url}`,
+    discord: `@${input.username} is at **${input.highestTier}** on Stock Wars (${input.ownedCount} of 5)\n${input.url}`,
+    imessage: `@${input.username} hit ${input.highestTier.toLowerCase()} on stock wars 🏅\n${input.url}`,
+    tiktok: `@${input.username} · ${input.highestTier} on Stock Wars 🏅\n${input.url}`,
+    snapchat: `@${input.username} · ${input.highestTier} on Stock Wars\n${input.url}`,
+    copy: input.url,
+    native: `@${input.username} · ${input.highestTier} on Stock Wars`,
+  };
+};
+
+const clanMessages = (input: ClanShareInput): ShareTemplateMap => {
+  return {
+    twitter: `${input.name} clan on Stock Wars\n\n${input.url}`,
+    discord: `**${input.name}** clan on Stock Wars (${input.memberCount} members)\n${input.url}`,
+    imessage: `join my clan on stock wars — ${input.name}\n${input.url}`,
+    tiktok: `${input.name} clan on Stock Wars 🛡️\n${input.url}`,
+    snapchat: `${input.name} clan on Stock Wars\n${input.url}`,
+    copy: input.url,
+    native: `${input.name} clan on Stock Wars`,
+  };
+};
+
 export type ShareMessageInput =
   | { context: 'stock'; data: StockShareInput }
   | { context: 'trade_win'; data: TradeWinShareInput }
   | { context: 'profile'; data: ProfileShareInput }
-  | { context: 'leaderboard'; data: LeaderboardShareInput };
+  | { context: 'leaderboard'; data: LeaderboardShareInput }
+  | { context: 'clan'; data: ClanShareInput }
+  | { context: 'badge'; data: BadgeShareInput };
 
 /**
  * Resolve the message template for `(context, target)`.
@@ -177,15 +298,22 @@ export type ShareMessageInput =
  * give them text without a link.
  */
 export function getShareMessage(input: ShareMessageInput, target: ShareTarget): string {
-  const templates = (
-    input.context === 'stock'
-      ? stockMessages(input.data)
-      : input.context === 'trade_win'
-        ? tradeWinMessages(input.data)
-        : input.context === 'profile'
-          ? profileMessages(input.data)
-          : leaderboardMessages(input.data)
-  ) as ShareTemplateMap;
+  const templates = ((): ShareTemplateMap => {
+    switch (input.context) {
+      case 'stock':
+        return stockMessages(input.data);
+      case 'trade_win':
+        return tradeWinMessages(input.data);
+      case 'profile':
+        return profileMessages(input.data);
+      case 'clan':
+        return clanMessages(input.data);
+      case 'badge':
+        return badgeMessages(input.data);
+      case 'leaderboard':
+        return leaderboardMessages(input.data);
+    }
+  })();
   return templates[target] ?? templates.imessage ?? templates.native ?? input.data.url;
 }
 
@@ -210,6 +338,10 @@ export function getShareContextId(input: ShareMessageInput): string {
       return input.data.username;
     case 'leaderboard':
       return `${input.data.category}:${input.data.rank}`;
+    case 'clan':
+      return input.data.slug;
+    case 'badge':
+      return `${input.data.username}:${input.data.highestTier ?? 'none'}`;
   }
 }
 

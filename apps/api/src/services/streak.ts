@@ -1,4 +1,5 @@
 import { DAILY_STREAK_REWARDS_CENTS } from '@stockwars/config';
+import { trackEvent } from '../lib/analytics.js';
 import { recordEngagement } from '../lib/engagement.js';
 import { AlreadyClaimedError, UserNotFoundError } from '../lib/errors.js';
 import { prisma } from '../lib/prisma.js';
@@ -38,7 +39,7 @@ export type ClaimDailyBonusResult = {
 export async function claimDailyBonus(userId: string): Promise<ClaimDailyBonusResult> {
   const now = new Date();
 
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const user = await tx.user.findUnique({
       where: { id: userId },
       select: {
@@ -95,4 +96,14 @@ export async function claimDailyBonus(userId: string): Promise<ClaimDailyBonusRe
       newBalanceCents,
     };
   });
+
+  trackEvent({
+    userId,
+    event: 'streak_claimed',
+    properties: {
+      streak_day: result.streakDays,
+      reward_cents: result.amountCents,
+    },
+  });
+  return result;
 }

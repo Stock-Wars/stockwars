@@ -69,24 +69,52 @@ type PollResult = 'vip-active' | 'pack-credited' | 'timed-out';
 export async function confirmPurchaseAfterCheckout(
   api: ApiClient,
   opts:
-    | { mode: 'vip'; maxWaitMs?: number }
-    | { mode: 'pack'; baselineBalanceCents: bigint; maxWaitMs?: number },
+    | { mode: 'vip'; sessionId?: string; maxWaitMs?: number }
+    | { mode: 'pack'; baselineBalanceCents: bigint; sessionId?: string; maxWaitMs?: number },
 ): Promise<PollResult> {
-  const maxWaitMs = opts.maxWaitMs ?? 25_000;
-  const intervalMs = 1500;
+  // 12s ceiling — Stripe webhooks normally land in 1-2s. Past 12s
+  // the user is almost certainly looking at a "stuck" overlay, so
+  // we hand them off to the "still processing" fallback instead
+  // of spinning for half a minute.
+  const maxWaitMs = opts.maxWaitMs ?? 12_000;
+  const intervalMs = 1000;
   const deadline = Date.now() + maxWaitMs;
   while (Date.now() < deadline) {
+    // Prefer the session-result endpoint when we have a sessionId
+    // — it returns the exact webhook outcome (pack / vip / pending
+    // / unknown) and skips the indirection through /me.
+    if (opts.sessionId) {
+      try {
+        const res = await api.getCheckoutSessionResult(opts.sessionId);
+        if (opts.mode === 'vip' && res.kind === 'vip') {
+          try {
+            await WebBrowser.dismissBrowser();
+          } catch {
+            /* already dismissed */
+          }
+          return 'vip-active';
+        }
+        if (opts.mode === 'pack' && res.kind === 'pack') {
+          try {
+            await WebBrowser.dismissBrowser();
+          } catch {
+            /* already dismissed */
+          }
+          return 'pack-credited';
+        }
+      } catch (err) {
+        console.warn('[stockwars] session-result poll failed', err);
+      }
+    }
+    // Fallback: /me check (works without a sessionId).
     try {
       const me = await api.me();
       if (opts.mode === 'vip') {
         if (me.user.isVip) {
-          // Pop the Safari sheet as soon as the webhook lands so
-          // the user doesn't have to manually leave Stripe's
-          // success page on the web.
           try {
             await WebBrowser.dismissBrowser();
           } catch {
-            /* already dismissed by the user tapping Done */
+            /* already dismissed */
           }
           return 'vip-active';
         }
@@ -102,7 +130,6 @@ export async function confirmPurchaseAfterCheckout(
         }
       }
     } catch (err) {
-      // Transient — keep polling; the webhook may still land.
       console.warn('[stockwars] post-checkout /me poll failed', err);
     }
     await new Promise((r) => setTimeout(r, intervalMs));

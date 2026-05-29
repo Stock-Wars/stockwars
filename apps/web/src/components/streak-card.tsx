@@ -67,8 +67,12 @@ export function StreakCard({
       <div className="mb-1 font-mono text-xs uppercase tracking-wider text-brand-textSecondary">
         Balance
       </div>
-      <div className="mb-6 font-mono text-4xl font-bold text-brand-lime">
-        {formatDollars(balance)}
+      {/* Compact at $1K so even a starter $7.5K balance fits the
+          tile width — text-4xl mono digits run out of room
+          surprisingly fast. Sub-$1K still renders the full
+          $850.00 form so beginners aren't stuck reading "$0.0K". */}
+      <div className="mb-6 truncate font-mono text-4xl font-bold text-brand-lime">
+        {formatDollars(balance, { compact: true, compactThreshold: 1_000 })}
       </div>
       <div className="mb-2 flex items-center gap-2 font-mono text-xs uppercase tracking-wider text-brand-textSecondary">
         <span>Daily streak</span>
@@ -85,7 +89,15 @@ export function StreakCard({
           />
         ))}
       </div>
-      <Button onClick={claim} disabled={busy || cooldownActive} className="w-full font-display">
+      <Button
+        onClick={claim}
+        disabled={busy || cooldownActive}
+        // text-sm on the post-claim copy so "Come back tomorrow"
+        // doesn't overflow the tile button on narrower viewports.
+        // The pre-claim CTA stays at the default size — it's the
+        // primary action and deserves the prominence.
+        className={`w-full font-display ${cooldownActive ? 'text-sm' : ''}`}
+      >
         {cooldownActive ? 'Come back tomorrow' : busy ? 'Claiming…' : "Claim today's bonus"}
       </Button>
       {error ? <p className="mt-2 text-xs text-brand-down">{error}</p> : null}

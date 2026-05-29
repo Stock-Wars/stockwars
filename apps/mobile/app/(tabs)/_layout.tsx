@@ -2,6 +2,7 @@ import { useAuth } from '@clerk/clerk-expo';
 import { Redirect, Tabs } from 'expo-router';
 import { Bell, LineChart, MoreHorizontal, Plus, Wallet } from 'lucide-react-native';
 import { StyleSheet, View } from 'react-native';
+import { haptics } from '../../src/lib/haptics';
 import { colors, radius } from '../../src/lib/theme';
 
 /**
@@ -32,6 +33,14 @@ export default function TabsLayout() {
   if (isLoaded && !isSignedIn) return <Redirect href="/" />;
   return (
     <Tabs
+      screenListeners={{
+        tabPress: () => {
+          // Selection-tick on every tab change — short, light cue
+          // that anchors navigation in the body without ever
+          // distracting from the screen transition that follows.
+          haptics.selection();
+        },
+      }}
       screenOptions={{
         headerShown: false,
         tabBarActiveTintColor: colors.primary,

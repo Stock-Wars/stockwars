@@ -1,0 +1,136 @@
+/*
+ * Stock Wars orbit loader (3D candles). Direct port of
+ * stockwars_loading_orbit_3d_v4.html — class names mirror the source
+ * (.swl, .swl-orbit, .swl-c, .wt, .wb, .body, .g, .p, .t1..t4, .m)
+ * so the markup reads the same. The only changes from the source:
+ * - dropped the .swl background + fixed 340px height (the surrounding
+ *   page surface owns sizing) so this can be embedded inline OR full-
+ *   screen without fighting the wrapper.
+ * - converted to CSS module so class names hash and don't collide
+ *   with any other component.
+ *
+ * Animation math (keep identical to source):
+ *   - Two staggered loops 0.55s linear infinite (green + pink).
+ *   - rotateZ + translateX 58px = orbit radius.
+ *   - rotateX(-72deg) on the candle counters the orbit container's
+ *     rotateX(72deg) so the candle bodies stay upright as they
+ *     travel around the ring.
+ */
+
+.swl {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  perspective: 700px;
+  perspective-origin: 50% 50%;
+}
+
+.swlOrbit {
+  position: relative;
+  width: 180px;
+  height: 180px;
+  transform-style: preserve-3d;
+  transform: rotateX(72deg);
+}
+
+.swlC {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 22px;
+  height: 66px;
+  margin-left: -11px;
+  margin-top: -33px;
+  transform-style: preserve-3d;
+  will-change: transform;
+}
+
+.swlC .wt,
+.swlC .wb {
+  position: absolute;
+  left: 50%;
+  width: 5px;
+  margin-left: -2.5px;
+  border-radius: 3px;
+}
+
+.swlC .wt {
+  top: 0;
+  height: 11px;
+}
+
+.swlC .wb {
+  bottom: 0;
+  height: 11px;
+}
+
+.swlC .body {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 11px;
+  bottom: 11px;
+  border-radius: 5px;
+}
+
+.g .wt,
+.g .wb {
+  background: #c8f352;
+}
+.g .body {
+  background: #c8f352;
+}
+
+.p .wt,
+.p .wb {
+  background: #ff4d78;
+}
+.p .body {
+  background: transparent;
+  border: 4px solid #ff4d78;
+}
+
+.g {
+  animation: swlOrbitG 0.55s linear infinite;
+}
+.p {
+  animation: swlOrbitP 0.55s linear infinite;
+}
+
+.t1 {
+  opacity: 0.62;
+  animation-delay: -0.53s;
+}
+.t2 {
+  opacity: 0.38;
+  animation-delay: -0.51s;
+}
+.t3 {
+  opacity: 0.2;
+  animation-delay: -0.49s;
+}
+.t4 {
+  opacity: 0.09;
+  animation-delay: -0.47s;
+}
+.m {
+  opacity: 1;
+}
+
+@keyframes swlOrbitG {
+  from {
+    transform: rotateZ(0deg) translateX(58px) rotateZ(0deg) rotateX(-72deg);
+  }
+  to {
+    transform: rotateZ(360deg) translateX(58px) rotateZ(-360deg) rotateX(-72deg);
+  }
+}
+
+@keyframes swlOrbitP {
+  from {
+    transform: rotateZ(180deg) translateX(58px) rotateZ(-180deg) rotateX(-72deg);
+  }
+  to {
+    transform: rotateZ(540deg) translateX(58px) rotateZ(-540deg) rotateX(-72deg);
+  }
+}

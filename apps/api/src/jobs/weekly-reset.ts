@@ -2,6 +2,7 @@ import type { LeaderboardCategory, Prisma } from '@stockwars/db';
 import type { FastifyBaseLogger } from 'fastify';
 import { prisma } from '../lib/prisma.js';
 import { previousWeekStart, weekEnd } from '../lib/time-buckets.js';
+import { awardBadge } from '../services/badges.js';
 
 const ONE_HOUR_MS = 60 * 60 * 1000;
 
@@ -105,7 +106,25 @@ async function snapshotTraders(
     };
   });
 
-  return persistSnapshot('TOP_TRADERS_WEEKLY', startOfFinishedWeek, entries, logger);
+  const result = await persistSnapshot('TOP_TRADERS_WEEKLY', startOfFinishedWeek, entries, logger);
+
+  // Phase 7 follow-on: top 5 finishers earn Platinum (grind path).
+  // awardBadge is idempotent — already-Platinum users no-op silently.
+  // Skip soft-deleted users; they're rendered as "deleted" but
+  // shouldn't accrue badges. SnapshotEntry's userId is optional
+  // (other categories key on stockId), so narrow before passing.
+  for (const entry of entries.slice(0, 5)) {
+    if (!entry.userId) continue;
+    const u = usersById.get(entry.userId);
+    if (!u || u.isDeleted) continue;
+    try {
+      await awardBadge(entry.userId, 'PLATINUM', 'GRIND');
+    } catch (err) {
+      logger.warn({ err, userId: entry.userId }, '[weekly-reset] platinum award failed');
+    }
+  }
+
+  return result;
 }
 
 async function snapshotCreators(

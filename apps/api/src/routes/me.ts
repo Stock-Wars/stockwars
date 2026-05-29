@@ -14,8 +14,18 @@ import {
 import { prisma } from '../lib/prisma.js';
 import { toHoldingDTO, toMeUser, toStockDTO } from '../lib/serialize.js';
 import { requireUser } from '../middleware/auth.js';
+import { requireNotBanned } from '../middleware/require-not-banned.js';
 import { MergeAccountsError, mergeAccounts } from '../services/account-merge.js';
+import {
+  BlockNotFoundError,
+  SelfBlockError,
+  blockUser,
+  listBlocksByBlocker,
+  unblockUser,
+} from '../services/blocks.js';
 import { syncUserFromClerk } from '../services/provision.js';
+import { getMonthlyStockUsage } from '../services/stocks.js';
+import { isVip } from '../services/vip.js';
 
 const ConsumeGuestMergeBody = z.object({
   token: z.string().min(8).max(2048),
@@ -30,7 +40,25 @@ import { claimDailyBonus } from '../services/streak.js';
 export async function meRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/me', async (req) => {
     const user = requireUser(req);
-    return { user: toMeUser(user) };
+    const [vip, badges] = await Promise.all([
+      isVip(user.id),
+      prisma.userBadge.findMany({
+        where: {
+          userId: user.id,
+          OR: [{ tier: { not: 'MYTHIC' } }, { revokedAt: null }],
+        },
+        select: { tier: true },
+      }),
+    ]);
+    const monthlyStocks = await getMonthlyStockUsage(user.id, vip);
+    return {
+      user: toMeUser(
+        user,
+        vip,
+        badges.map((b) => b.tier),
+      ),
+      monthlyStocks,
+    };
   });
 
   app.post('/api/me/session-start', async (req, reply) => {
@@ -85,6 +113,8 @@ export async function meRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post('/api/me/claim-streak', async (req, reply) => {
+    const ok = await requireNotBanned(req, reply);
+    if (!ok) return reply;
     const user = requireUser(req);
     try {
       const result = await claimDailyBonus(user.id);
@@ -110,10 +140,30 @@ export async function meRoutes(app: FastifyInstance): Promise<void> {
   // Pull current username/email from Clerk into the Postgres row. Frontend
   // calls this after the user adds an email or otherwise mutates their Clerk
   // identity so accountClaimedAt flips without waiting for a webhook.
-  app.post('/api/me/sync-from-clerk', async (req) => {
+  app.post('/api/me/sync-from-clerk', async (req, reply) => {
+    const ok = await requireNotBanned(req, reply);
+    if (!ok) return reply;
     const user = requireUser(req);
     const updated = await syncUserFromClerk(user);
-    return { user: toMeUser(updated) };
+    const [vip, badges] = await Promise.all([
+      isVip(updated.id),
+      prisma.userBadge.findMany({
+        where: {
+          userId: updated.id,
+          OR: [{ tier: { not: 'MYTHIC' } }, { revokedAt: null }],
+        },
+        select: { tier: true },
+      }),
+    ]);
+    const monthlyStocks = await getMonthlyStockUsage(updated.id, vip);
+    return {
+      user: toMeUser(
+        updated,
+        vip,
+        badges.map((b) => b.tier),
+      ),
+      monthlyStocks,
+    };
   });
 
   /**
@@ -216,7 +266,15 @@ export async function meRoutes(app: FastifyInstance): Promise<void> {
       select: { cashBalance: true },
     });
     const holdings = await prisma.holding.findMany({
-      where: { userId: user.id },
+      where: {
+        userId: user.id,
+        // Phase 6 follow-up: hide orphan holdings against force-deleted
+        // stocks. forceDeleteStock with settleHolders=true wipes the
+        // holding row entirely; the explicit filter handles the
+        // settleHolders=false case where the row would otherwise
+        // surface a `$_DEL_<id>` ticker the user can't act on.
+        stock: { forceDeletedAt: null },
+      },
       include: { stock: true },
       orderBy: { updatedAt: 'desc' },
     });
@@ -288,5 +346,89 @@ export async function meRoutes(app: FastifyInstance): Promise<void> {
       }
     }
     return { ok: true };
+  });
+
+  // Block / unblock another user. Blocks are symmetric in effect:
+  // neither side sees the other's stocks, comments, or profile
+  // after a block lands. The blocker is the only one who can lift
+  // the block.
+  const BlockBody = z.object({
+    blockedId: z.string().min(1).max(64),
+    reason: z.string().max(280).optional(),
+  });
+  app.post('/api/me/blocks', async (req, reply) => {
+    const user = requireUser(req);
+    const parsed = BlockBody.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'invalid_body', issues: parsed.error.issues });
+    }
+    try {
+      const row = await blockUser({
+        blockerId: user.id,
+        blockedId: parsed.data.blockedId,
+        reason: parsed.data.reason ?? null,
+      });
+      return { ok: true, id: row.id };
+    } catch (err) {
+      if (err instanceof SelfBlockError) {
+        return reply.code(400).send({ error: 'cannot_block_self' });
+      }
+      throw err;
+    }
+  });
+
+  app.delete<{ Params: { blockedId: string } }>('/api/me/blocks/:blockedId', async (req, reply) => {
+    const user = requireUser(req);
+    try {
+      await unblockUser({ blockerId: user.id, blockedId: req.params.blockedId });
+      return { ok: true };
+    } catch (err) {
+      if (err instanceof BlockNotFoundError) {
+        return reply.code(404).send({ error: 'not_blocked' });
+      }
+      throw err;
+    }
+  });
+
+  app.get('/api/me/blocks', async (req) => {
+    const user = requireUser(req);
+    const rows = await listBlocksByBlocker(user.id);
+    return { blocks: rows };
+  });
+
+  // List the moderation reports the viewer has filed — surfaces on
+  // Settings → My reports so the user can see the queue state of
+  // anything they've flagged without needing admin access.
+  app.get('/api/me/reports', async (req) => {
+    const user = requireUser(req);
+    const rows = await prisma.moderationReport.findMany({
+      where: { reporterId: user.id },
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+      select: {
+        id: true,
+        targetType: true,
+        targetId: true,
+        reason: true,
+        status: true,
+        detail: true,
+        resolution: true,
+        createdAt: true,
+        reviewedAt: true,
+      },
+    });
+    return {
+      reports: rows.map((r) => ({
+        id: r.id,
+        targetType: r.targetType,
+        targetId: r.targetId,
+        reason: r.reason,
+        status: r.status,
+        detail: r.detail,
+        resolution: r.resolution,
+        createdAt: r.createdAt.toISOString(),
+        reviewedAt: r.reviewedAt ? r.reviewedAt.toISOString() : null,
+      })),
+    };
   });
 }

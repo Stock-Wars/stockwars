@@ -1,4 +1,5 @@
 import type { Prisma } from '@stockwars/db';
+import { trackEvent } from '../lib/analytics.js';
 import { prisma } from '../lib/prisma.js';
 
 /**
@@ -96,7 +97,7 @@ export async function mergeAccounts(input: MergeAccountsInput): Promise<MergeAcc
   }
   const externalRef = externalRefFor(input.sourceUserId, input.targetUserId);
 
-  return prisma.$transaction(
+  const result = await prisma.$transaction(
     async (tx) => {
       // 1. Idempotency: bail BEFORE any data motion if this exact
       // (source, target) merge already happened. Detected via the
@@ -287,6 +288,25 @@ export async function mergeAccounts(input: MergeAccountsInput): Promise<MergeAcc
     },
     { isolationLevel: 'Serializable' },
   );
+
+  // Phase 6.5: an `account_claimed` event fires once per (source,
+  // target) pair. The transaction's `alreadyApplied` short-circuit
+  // means re-runs (admin retries, replay seeds) don't re-fire the
+  // analytics event either.
+  if (!result.alreadyApplied) {
+    trackEvent({
+      userId: input.targetUserId,
+      event: 'account_claimed',
+      properties: {
+        had_referrer: result.transferred.cashCreditedCents !== '0',
+        cash_credited_cents: result.transferred.cashCreditedCents,
+        merged_from_user_id: input.sourceUserId,
+        holdings_transferred: result.transferred.holdingsTransferred,
+        holdings_merged: result.transferred.holdingsMerged,
+      },
+    });
+  }
+  return result;
 }
 
 /**

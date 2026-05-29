@@ -9,6 +9,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import { colors } from '../lib/theme';
+import { StockWarsLogo } from './StockWarsLogo';
 
 /**
  * Stock Wars orbit loader — React Native port of
@@ -159,7 +160,7 @@ export function OrbitLoaderScreen({ style }: { style?: ViewStyle } = {}) {
       accessibilityLabel="Loading"
       accessibilityLiveRegion="polite"
     >
-      <OrbitLoader />
+      <StockWarsLogo layout="splash" size="xl" />
     </View>
   );
 }

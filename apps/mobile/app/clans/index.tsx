@@ -13,13 +13,13 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { ClanAvatar } from '../../src/components/ClanAvatar';
 import { OrbitLoaderScreen } from '../../src/components/OrbitLoader';
 import { VipPromptModal } from '../../src/components/VipPromptModal';
 import { useApi } from '../../src/lib/api';
 import { withAlpha } from '../../src/lib/colors';
 import { useSession } from '../../src/lib/session';
 import { colors, radius, spacing } from '../../src/lib/theme';
-import { useDeferredLoading } from '../../src/lib/use-deferred-loading';
 import { useSafeBack } from '../../src/lib/use-safe-back';
 
 type State =
@@ -82,9 +82,8 @@ export default function ClansScreen() {
     }
   }
 
-  const showLoader = useDeferredLoading(state.kind === 'loading');
   if (state.kind === 'loading') {
-    return showLoader ? <OrbitLoaderScreen /> : null;
+    return <OrbitLoaderScreen />;
   }
   if (state.kind === 'error') {
     return (
@@ -218,13 +217,17 @@ function MyClanCard({ clan, role }: { clan: ClanDTO; role: ClanRole | null }) {
       style={({ pressed }) => [styles.myClanCard, pressed ? styles.myClanCardPressed : null]}
     >
       <View style={styles.myClanHeader}>
-        <View style={styles.myClanIcon}>
-          {clan.visibility === 'INVITE_ONLY' ? (
-            <Lock color={colors.background} size={18} strokeWidth={2.5} />
-          ) : (
-            <Users color={colors.background} size={18} strokeWidth={2.5} />
-          )}
-        </View>
+        {clan.imageUrl ? (
+          <ClanAvatar imageUrl={clan.imageUrl} name={clan.name} size={48} />
+        ) : (
+          <View style={styles.myClanIcon}>
+            {clan.visibility === 'INVITE_ONLY' ? (
+              <Lock color={colors.background} size={18} strokeWidth={2.5} />
+            ) : (
+              <Users color={colors.background} size={18} strokeWidth={2.5} />
+            )}
+          </View>
+        )}
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={styles.dim}>Your clan{role ? ` · ${role.toLowerCase()}` : ''}</Text>
           <Text style={styles.myClanName} numberOfLines={1}>
@@ -255,13 +258,17 @@ function ClanRow({
       onPress={onPress}
       style={({ pressed }) => [styles.row, pressed ? styles.rowPressed : null]}
     >
-      <View style={styles.rowIcon}>
-        {clan.visibility === 'INVITE_ONLY' ? (
-          <Lock color={colors.textSecondary} size={18} strokeWidth={2.25} />
-        ) : (
-          <Users color={colors.textSecondary} size={18} strokeWidth={2.25} />
-        )}
-      </View>
+      {clan.imageUrl ? (
+        <ClanAvatar imageUrl={clan.imageUrl} name={clan.name} size={44} />
+      ) : (
+        <View style={styles.rowIcon}>
+          {clan.visibility === 'INVITE_ONLY' ? (
+            <Lock color={colors.textSecondary} size={18} strokeWidth={2.25} />
+          ) : (
+            <Users color={colors.textSecondary} size={18} strokeWidth={2.25} />
+          )}
+        </View>
+      )}
       <View style={{ flex: 1, minWidth: 0 }}>
         <Text style={styles.rowName} numberOfLines={1}>
           {clan.name}

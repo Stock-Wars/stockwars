@@ -1,8 +1,24 @@
-import type { NotificationKind, Prisma, ReactionType } from '@stockwars/db';
+import type { NotificationKind, Prisma, PrismaClient, ReactionType } from '@stockwars/db';
 import { prisma } from '../lib/prisma.js';
 import { weekStart } from '../lib/time-buckets.js';
 
+/**
+ * Most notification helpers accept either an active
+ * Prisma.TransactionClient (when the caller is composing
+ * notifications with other writes under SERIALIZABLE) or a plain
+ * PrismaClient (when the trade transaction has already committed and
+ * we're running the bell-row write best-effort post-commit per
+ * perf-findings.md #2). The two interfaces are structurally compatible
+ * for the operations the helpers use.
+ */
+type NotifyClient = Prisma.TransactionClient | PrismaClient;
+
 const PREVIEW_MAX_CHARS = 80;
+// Admin-action notifications (strikes, force-delete refunds) carry a
+// reason the user needs to read in full to understand what they're
+// being told. Cap higher so a 200-char reason isn't ...'d off; the
+// expandable bell row in the web app shows the full preview anyway.
+const ADMIN_ACTION_PREVIEW_MAX_CHARS = 600;
 const REACTION_DEBOUNCE_MS = 60_000;
 /**
  * Comment-on-stock notifications fan out to holders. Cap to prevent
@@ -24,7 +40,7 @@ const HELD_STOCK_FANOUT_CAP = 200;
  * settings update would conflict-resolve against.
  */
 async function recipientWantsKind(
-  tx: Prisma.TransactionClient,
+  tx: NotifyClient,
   recipientUserId: string,
   kind: NotificationKind,
 ): Promise<boolean> {
@@ -40,6 +56,7 @@ async function recipientWantsKind(
       notifyLeaderboardAppearances: true,
       notifyLikesOnYourStock: true,
       notifyReferralPayouts: true,
+      notifyAdminActions: true,
     },
   });
   if (!u || !u.notificationsEnabled) return false;
@@ -62,12 +79,32 @@ async function recipientWantsKind(
       return u.notifyLikesOnYourStock;
     case 'REFERRAL_PAID':
       return u.notifyReferralPayouts;
+    case 'STOCK_FORCE_DELETED':
+    case 'STRIKE_ISSUED':
+    case 'STOCK_FORCE_RENAMED':
+    case 'ROLE_CHANGED':
+    case 'COMMENT_BANNED':
+    case 'COMMENT_UNBANNED':
+    case 'STRIKE_EXPIRED':
+    case 'BALANCE_ADJUSTED':
+      return u.notifyAdminActions;
+    case 'PURCHASE_COMPLETED':
+      // Transactional — the user explicitly initiated the payment, so
+      // the bell row is shown unconditionally (the master kill-switch
+      // still applies). Same defense-in-depth posture as receipt emails.
+      return true;
+    case 'BADGE_EARNED':
+      // Achievement event — infrequent and high-signal. Always shown
+      // (master kill-switch still respected). Includes Mythic
+      // gain/loss notifications, which are the highest-value moments
+      // in the badge ladder.
+      return true;
   }
 }
 
-function trimPreview(body: string): string {
-  if (body.length <= PREVIEW_MAX_CHARS) return body;
-  return `${body.slice(0, PREVIEW_MAX_CHARS - 1)}…`;
+function trimPreview(body: string, max: number = PREVIEW_MAX_CHARS): string {
+  if (body.length <= max) return body;
+  return `${body.slice(0, max - 1)}…`;
 }
 
 export type NotificationCreateBase = {
@@ -422,7 +459,7 @@ export async function notifyLikeOnYourStock(
  * fetch.
  */
 export async function notifyTradeOnYourStock(
-  tx: Prisma.TransactionClient,
+  tx: NotifyClient,
   args: {
     creatorUserId: string;
     traderUserId: string;
@@ -493,6 +530,476 @@ export async function notifyReferralPayout(
       preview: trimPreview(
         `@${args.referredUserName} joined using your link — you both got +${dollars}`,
       ),
+    },
+  });
+  return [{ recipientUserId: created.userId, notification: toDTO(created) }];
+}
+
+/**
+ * Phase 6 follow-up: notify a user that a stock they were involved in
+ * was force-deleted by an admin. ONE helper, called twice per
+ * force-delete: once per holder (with their settled cash) and once
+ * for the creator (only when their fee was refunded). The recipient's
+ * role lives in the preview line; the bell row links to the stock so
+ * the user can see the "removed" detail page.
+ *
+ * No de-dup — force-delete is a one-shot event per stock and we want
+ * each refund to surface as its own bell row.
+ */
+export type ForceDeleteRefundRole = 'holder' | 'creator';
+
+export async function notifyStockForceDeleted(
+  tx: Prisma.TransactionClient,
+  args: {
+    recipientUserId: string;
+    role: ForceDeleteRefundRole;
+    refundCents: bigint;
+    stockId: string;
+    stockTicker: string;
+    stockDisplayName: string;
+    adminUsername: string | null;
+  },
+): Promise<PendingNotification[]> {
+  if (!(await recipientWantsKind(tx, args.recipientUserId, 'STOCK_FORCE_DELETED'))) return [];
+  const amount = formatCentsForBell(args.refundCents);
+  const preview =
+    args.role === 'creator'
+      ? `Your $${args.stockTicker} was removed by a moderator — your creation fee (${amount}) was refunded`
+      : `Your position in $${args.stockTicker} was settled at ${amount} — the stock was removed by a moderator`;
+  const created = await tx.notification.create({
+    data: {
+      userId: args.recipientUserId,
+      kind: 'STOCK_FORCE_DELETED',
+      stockId: args.stockId,
+      stockTicker: args.stockTicker,
+      actorName: args.adminUsername,
+      preview: trimPreview(preview, ADMIN_ACTION_PREVIEW_MAX_CHARS),
+    },
+  });
+  return [{ recipientUserId: created.userId, notification: toDTO(created) }];
+}
+
+/**
+ * Phase 6 follow-up: surface a strike issuance in the recipient's
+ * bell. Server pre-formats the preview line based on level so the
+ * bell row reads as plain English without the client knowing the
+ * strike policy. Honors the `notifyAdminActions` user pref.
+ *
+ * The Strike-3 case is technically also a permanent ban — the user
+ * will hit the ban overlay before they ever see this row. We still
+ * insert it so the audit trail / bell history captures the moment.
+ */
+export async function notifyStrikeIssued(
+  tx: Prisma.TransactionClient,
+  args: {
+    recipientUserId: string;
+    level: 1 | 2 | 3;
+    reason: string;
+    expiresAt: Date | null;
+    adminUsername: string | null;
+  },
+): Promise<PendingNotification[]> {
+  if (!(await recipientWantsKind(tx, args.recipientUserId, 'STRIKE_ISSUED'))) return [];
+  const expiresLine =
+    args.level === 3
+      ? 'Your account is permanently banned.'
+      : args.level === 2 && args.expiresAt
+        ? `You're banned from posting and trading until ${args.expiresAt.toLocaleString('en-US')}.`
+        : 'Warning — no ban this time. Another strike triggers a 7-day suspension.';
+  const preview = `Strike ${args.level} issued: ${args.reason}. ${expiresLine}`;
+  const created = await tx.notification.create({
+    data: {
+      userId: args.recipientUserId,
+      kind: 'STRIKE_ISSUED',
+      actorName: args.adminUsername,
+      // Use the wider admin-action cap so the full admin-typed reason
+      // survives. The bell's expandable row renders the full preview.
+      preview: trimPreview(preview, ADMIN_ACTION_PREVIEW_MAX_CHARS),
+    },
+  });
+  return [{ recipientUserId: created.userId, notification: toDTO(created) }];
+}
+
+/**
+ * Phase 6.6: comment-only ban applied. Surfaces in the recipient's
+ * bell so they see the lockout reason + duration without having to
+ * inspect HTTP error responses. Companion `notifyCommentUnbanned`
+ * fires when an admin clears the ban OR when the timer expires.
+ */
+export async function notifyCommentBanned(
+  tx: Prisma.TransactionClient,
+  args: {
+    recipientUserId: string;
+    until: Date | null;
+    reason: string | null;
+    adminUsername: string | null;
+  },
+): Promise<PendingNotification[]> {
+  if (!(await recipientWantsKind(tx, args.recipientUserId, 'COMMENT_BANNED'))) return [];
+  const reasonLine = args.reason?.trim() ? ` Reason: ${args.reason.trim()}` : '';
+  const expiryLine = args.until
+    ? `You can't comment, reply, or react until ${args.until.toLocaleString('en-US')}.`
+    : "You're permanently banned from commenting, replying, or reacting.";
+  const preview = `${expiryLine}${reasonLine}`;
+  const created = await tx.notification.create({
+    data: {
+      userId: args.recipientUserId,
+      kind: 'COMMENT_BANNED',
+      actorName: args.adminUsername,
+      preview: trimPreview(preview, ADMIN_ACTION_PREVIEW_MAX_CHARS),
+    },
+  });
+  return [{ recipientUserId: created.userId, notification: toDTO(created) }];
+}
+
+/**
+ * Phase 6.6: comment-only ban lifted. Two firing paths:
+ *   1. Admin manually clears the ban (Unban button) — `viaAdmin`
+ *      true so the preview attributes the action.
+ *   2. The `commentBannedUntil` timer expires — fired by the
+ *      ban-expiration job; `viaAdmin` is false and the preview
+ *      reads as a self-resolution.
+ */
+export async function notifyCommentUnbanned(
+  tx: Prisma.TransactionClient,
+  args: {
+    recipientUserId: string;
+    viaAdmin: boolean;
+    adminUsername: string | null;
+  },
+): Promise<PendingNotification[]> {
+  if (!(await recipientWantsKind(tx, args.recipientUserId, 'COMMENT_UNBANNED'))) return [];
+  const preview = args.viaAdmin
+    ? `A moderator${args.adminUsername ? ` (@${args.adminUsername})` : ''} cleared your comment ban. You can comment, reply, and react again.`
+    : 'Your comment ban expired. You can comment, reply, and react again.';
+  const created = await tx.notification.create({
+    data: {
+      userId: args.recipientUserId,
+      kind: 'COMMENT_UNBANNED',
+      actorName: args.adminUsername,
+      preview: trimPreview(preview, ADMIN_ACTION_PREVIEW_MAX_CHARS),
+    },
+  });
+  return [{ recipientUserId: created.userId, notification: toDTO(created) }];
+}
+
+/**
+ * Phase 6.6: a Strike-2 (7-day) write-ban auto-expired. Fired by the
+ * daily strike-expiration job after `activeBanUntil` is cleared on
+ * the user row. Permanent (Strike-3) bans never reach this path —
+ * they don't expire and can only be cleared by manual admin action.
+ */
+export async function notifyStrikeExpired(
+  tx: Prisma.TransactionClient,
+  args: { recipientUserId: string },
+): Promise<PendingNotification[]> {
+  if (!(await recipientWantsKind(tx, args.recipientUserId, 'STRIKE_EXPIRED'))) return [];
+  const preview =
+    'Your 7-day ban has lifted. You can post, trade, and react again. Stay safe out there.';
+  const created = await tx.notification.create({
+    data: {
+      userId: args.recipientUserId,
+      kind: 'STRIKE_EXPIRED',
+      preview: trimPreview(preview, ADMIN_ACTION_PREVIEW_MAX_CHARS),
+    },
+  });
+  return [{ recipientUserId: created.userId, notification: toDTO(created) }];
+}
+
+/**
+ * Admin manually moved cash on/off a user (gift, refund, mistake-fix,
+ * abuse remediation). The Transaction audit log already records every
+ * balance change, but it lives behind a server-only surface — without
+ * a bell row the recipient sees their balance jump with no
+ * explanation. The preview formats the signed amount + admin reason
+ * so the recipient understands what just happened.
+ *
+ * `amountCents` is the SIGNED delta the admin applied — positive for
+ * credits, negative for debits.
+ */
+export async function notifyBalanceAdjusted(
+  tx: Prisma.TransactionClient,
+  args: {
+    recipientUserId: string;
+    amountCents: bigint;
+    reason: string;
+    adminUsername: string | null;
+  },
+): Promise<PendingNotification[]> {
+  if (!(await recipientWantsKind(tx, args.recipientUserId, 'BALANCE_ADJUSTED'))) return [];
+  // Render in dollars for the preview (cents are an internal unit).
+  // Sign sits OUTSIDE the `$` so a debit reads as `-$5.00` rather
+  // than `$-5.00`. Cents stay as 2 digits to match the rest of the
+  // app's monetary formatting.
+  const negative = args.amountCents < 0n;
+  const abs = negative ? -args.amountCents : args.amountCents;
+  const whole = abs / 100n;
+  const fract = abs % 100n;
+  const formatted = `${negative ? '-' : '+'}$${whole.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${fract.toString().padStart(2, '0')}`;
+  const reasonLine = args.reason.trim() ? ` Reason: ${args.reason.trim()}` : '';
+  const preview = `${formatted} adjustment.${reasonLine}`;
+  const created = await tx.notification.create({
+    data: {
+      userId: args.recipientUserId,
+      kind: 'BALANCE_ADJUSTED',
+      actorName: args.adminUsername,
+      preview: trimPreview(preview, ADMIN_ACTION_PREVIEW_MAX_CHARS),
+    },
+  });
+  return [{ recipientUserId: created.userId, notification: toDTO(created) }];
+}
+
+/**
+ * Phase 7 follow-on: bell row for a completed Stripe purchase. Caller
+ * fans out via broadcastNotificationNew after their transaction
+ * commits — same pattern as the trade / comment notifiers.
+ *
+ * Three flavors:
+ *   - 'pack'         → currency pack purchased; cashCents tells us how
+ *                       much in-game cash arrived; cosmeticGranted is
+ *                       optional badge id.
+ *   - 'vip_started'  → first invoice paid on a fresh VIP sub.
+ *   - 'vip_renewed'  → recurring VIP invoice. Quieter preview because
+ *                       the user already knows what VIP is.
+ *
+ * The kind is unconditional (`recipientWantsKind` returns true) — the
+ * user explicitly initiated the payment, so a silent bell would be
+ * weirder than a noisy one.
+ */
+export async function notifyPurchaseCompleted(
+  tx: Prisma.TransactionClient,
+  args:
+    | {
+        kind: 'pack';
+        recipientUserId: string;
+        packLabel: string;
+        cashCents: bigint;
+        cosmeticGranted: string | null;
+      }
+    | {
+        kind: 'vip_started';
+        recipientUserId: string;
+        plan: 'VIP_MONTHLY' | 'VIP_YEARLY';
+        currentPeriodEnd: Date;
+      }
+    | {
+        kind: 'vip_renewed';
+        recipientUserId: string;
+        plan: 'VIP_MONTHLY' | 'VIP_YEARLY';
+        currentPeriodEnd: Date;
+      },
+): Promise<PendingNotification[]> {
+  if (!(await recipientWantsKind(tx, args.recipientUserId, 'PURCHASE_COMPLETED'))) return [];
+
+  let preview: string;
+  if (args.kind === 'pack') {
+    const whole = args.cashCents / 100n;
+    const fract = args.cashCents % 100n;
+    const formatted = `$${whole.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${fract.toString().padStart(2, '0')}`;
+    const cosmeticLine = args.cosmeticGranted
+      ? ` Bonus: ${args.cosmeticGranted.replace(/_/g, ' ')}.`
+      : '';
+    preview = `${args.packLabel} — ${formatted} credited.${cosmeticLine}`;
+  } else {
+    const periodEnd = args.currentPeriodEnd.toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
+    const planLabel = args.plan === 'VIP_YEARLY' ? 'VIP Yearly' : 'VIP Monthly';
+    preview =
+      args.kind === 'vip_started'
+        ? `Welcome to ${planLabel}. Paid through ${periodEnd}.`
+        : `${planLabel} renewed. Paid through ${periodEnd}.`;
+  }
+
+  const created = await tx.notification.create({
+    data: {
+      userId: args.recipientUserId,
+      kind: 'PURCHASE_COMPLETED',
+      preview: trimPreview(preview, ADMIN_ACTION_PREVIEW_MAX_CHARS),
+    },
+  });
+  return [{ recipientUserId: created.userId, notification: toDTO(created) }];
+}
+
+const TIER_LABELS: Record<string, string> = {
+  BRONZE: 'Bronze',
+  SILVER: 'Silver',
+  GOLD: 'Gold',
+  PLATINUM: 'Platinum',
+  MYTHIC: 'Mythic',
+};
+
+const EARN_VIA_PHRASES: Record<string, string> = {
+  PAID: 'via the paid path',
+  GRIND: 'via the grind path',
+  HYBRID: 'on both paths at once',
+};
+
+/**
+ * Phase 7 follow-on: a prestige tier was just awarded. The preview
+ * line names the tier + the earn path so the bell tells the user
+ * the full story without them having to hover the badge.
+ */
+export async function notifyBadgeEarned(
+  tx: Prisma.TransactionClient,
+  args: {
+    recipientUserId: string;
+    tier: string;
+    earnedVia: string;
+  },
+): Promise<PendingNotification[]> {
+  if (!(await recipientWantsKind(tx, args.recipientUserId, 'BADGE_EARNED'))) return [];
+  const tierLabel = TIER_LABELS[args.tier] ?? args.tier;
+  const phrase = EARN_VIA_PHRASES[args.earnedVia] ?? '';
+  const preview = phrase
+    ? `Earned the ${tierLabel} badge ${phrase}.`
+    : `Earned the ${tierLabel} badge.`;
+  const created = await tx.notification.create({
+    data: {
+      userId: args.recipientUserId,
+      kind: 'BADGE_EARNED',
+      preview: trimPreview(preview, ADMIN_ACTION_PREVIEW_MAX_CHARS),
+    },
+  });
+  return [{ recipientUserId: created.userId, notification: toDTO(created) }];
+}
+
+/**
+ * The Mythic badge transferred AWAY from this user. Punch-in-the-gut
+ * notification — the goal is to drive them back to compete. Includes
+ * the new holder's username so they know who to surpass.
+ */
+export async function notifyMythicLost(
+  tx: Prisma.TransactionClient,
+  args: { recipientUserId: string; newHolderUserId: string },
+): Promise<PendingNotification[]> {
+  if (!(await recipientWantsKind(tx, args.recipientUserId, 'BADGE_EARNED'))) return [];
+  const newHolder = await tx.user.findUnique({
+    where: { id: args.newHolderUserId },
+    select: { username: true },
+  });
+  const newHolderText = newHolder ? `@${newHolder.username}` : 'someone';
+  const preview = `${newHolderText} surpassed your net worth — you no longer hold the Mythic badge.`;
+  const created = await tx.notification.create({
+    data: {
+      userId: args.recipientUserId,
+      kind: 'BADGE_EARNED',
+      actorId: args.newHolderUserId,
+      actorName: newHolder?.username ?? null,
+      preview: trimPreview(preview, ADMIN_ACTION_PREVIEW_MAX_CHARS),
+    },
+  });
+  return [{ recipientUserId: created.userId, notification: toDTO(created) }];
+}
+
+/**
+ * The Mythic badge was just earned by this user. If there was a
+ * previous holder, name them — the rivalry framing is the point.
+ */
+export async function notifyMythicEarned(
+  tx: Prisma.TransactionClient,
+  args: { recipientUserId: string; previousHolderUserId: string | null },
+): Promise<PendingNotification[]> {
+  if (!(await recipientWantsKind(tx, args.recipientUserId, 'BADGE_EARNED'))) return [];
+  let actorName: string | null = null;
+  if (args.previousHolderUserId) {
+    const prev = await tx.user.findUnique({
+      where: { id: args.previousHolderUserId },
+      select: { username: true },
+    });
+    actorName = prev?.username ?? null;
+  }
+  const preview = actorName
+    ? `You're now the Mythic badge holder. Surpassed @${actorName}. Lose this if anyone passes you.`
+    : `You're now the Mythic badge holder — the #1 trader on Stock Wars. Lose this if anyone passes you.`;
+  const created = await tx.notification.create({
+    data: {
+      userId: args.recipientUserId,
+      kind: 'BADGE_EARNED',
+      actorId: args.previousHolderUserId,
+      actorName,
+      preview: trimPreview(preview, ADMIN_ACTION_PREVIEW_MAX_CHARS),
+    },
+  });
+  return [{ recipientUserId: created.userId, notification: toDTO(created) }];
+}
+
+/**
+ * Phase 6 follow-up: notify the creator + every current holder when
+ * an admin force-renames a stock. Holders need to know what their
+ * position turned into; the creator needs to know their stock's
+ * identity changed without their consent. Caller passes the recipient
+ * id once per recipient — this helper formats the line and inserts
+ * the row.
+ */
+export async function notifyStockForceRenamed(
+  tx: Prisma.TransactionClient,
+  args: {
+    recipientUserId: string;
+    oldTicker: string;
+    oldName: string;
+    newTicker: string;
+    newName: string;
+    reason: string;
+    stockId: string;
+    adminUsername: string | null;
+  },
+): Promise<PendingNotification[]> {
+  if (!(await recipientWantsKind(tx, args.recipientUserId, 'STOCK_FORCE_RENAMED'))) return [];
+  const preview = `$${args.oldTicker} ("${args.oldName}") was renamed to $${args.newTicker} ("${args.newName}") by a moderator. Reason: ${args.reason}`;
+  const created = await tx.notification.create({
+    data: {
+      userId: args.recipientUserId,
+      kind: 'STOCK_FORCE_RENAMED',
+      stockId: args.stockId,
+      stockTicker: args.newTicker,
+      actorName: args.adminUsername,
+      preview: trimPreview(preview, ADMIN_ACTION_PREVIEW_MAX_CHARS),
+    },
+  });
+  return [{ recipientUserId: created.userId, notification: toDTO(created) }];
+}
+
+/**
+ * Phase 6 follow-up: notify a user that their admin role changed.
+ * Three transitions:
+ *   - 'ADMIN'   → "Promoted to admin by @<admin>"
+ *   - 'WATCHER' → "Promoted to watcher (read-only admin) by @<admin>"
+ *   - 'NONE'    → "Removed your admin role by @<admin>"
+ *
+ * The bell's describe() function parses the preview prefix to render
+ * a short headline; this preview is the italic detail line.
+ *
+ * Self-changes (admin promoting/demoting themselves) are still
+ * notified — they're rare but the audit-trail bell row is useful
+ * either way. Honors `notifyAdminActions`.
+ */
+export type AdminRoleChange = 'ADMIN' | 'WATCHER' | 'NONE';
+
+export async function notifyRoleChanged(
+  tx: Prisma.TransactionClient,
+  args: {
+    recipientUserId: string;
+    role: AdminRoleChange;
+    adminUsername: string | null;
+  },
+): Promise<PendingNotification[]> {
+  if (!(await recipientWantsKind(tx, args.recipientUserId, 'ROLE_CHANGED'))) return [];
+  const issuedBy = args.adminUsername ? ` by @${args.adminUsername}` : '';
+  const preview =
+    args.role === 'ADMIN'
+      ? `Promoted to admin${issuedBy}. You can now perform every admin action.`
+      : args.role === 'WATCHER'
+        ? `Promoted to watcher${issuedBy}. You can read every admin page; writes will 403.`
+        : `Removed your admin role${issuedBy}. Admin pages will no longer load for you.`;
+  const created = await tx.notification.create({
+    data: {
+      userId: args.recipientUserId,
+      kind: 'ROLE_CHANGED',
+      actorName: args.adminUsername,
+      preview: trimPreview(preview, ADMIN_ACTION_PREVIEW_MAX_CHARS),
     },
   });
   return [{ recipientUserId: created.userId, notification: toDTO(created) }];
