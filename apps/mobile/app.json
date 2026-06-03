@@ -42,8 +42,14 @@
           "action": "VIEW",
           "autoVerify": true,
           "data": [
-            { "scheme": "https", "host": "stockwars.app" },
-            { "scheme": "https", "host": "www.stockwars.app" }
+            {
+              "scheme": "https",
+              "host": "stockwars.app"
+            },
+            {
+              "scheme": "https",
+              "host": "www.stockwars.app"
+            }
           ],
           "category": ["BROWSABLE", "DEFAULT"]
         }
